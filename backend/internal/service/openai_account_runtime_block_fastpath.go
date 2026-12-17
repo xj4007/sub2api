@@ -180,6 +180,7 @@ func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Cont
 		return false
 	}
 	if statusCode == http.StatusTooManyRequests {
+		s.observeOpenAITextRateLimit429(stateCtx, account, canonicalModel, headers, responseBody)
 		s.markOpenAIOAuth429RateLimited(stateCtx, account, headers, responseBody)
 	}
 	if s.rateLimitService == nil {
