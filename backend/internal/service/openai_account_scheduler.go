@@ -2641,7 +2641,13 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		return false
 	}
 	if !success {
-		s.observeOpenAITextRateLimitOutcome(account, model)
+		var observed error
+		if len(observedErr) > 0 {
+			observed = observedErr[0]
+		}
+		if openAITextGuardShouldCountFailure(observed) {
+			s.observeOpenAITextRateLimitOutcome(account, model)
+		}
 	}
 	accountID := account.ID
 	healthTripped := false

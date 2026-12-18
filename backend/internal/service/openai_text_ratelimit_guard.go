@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-// OpenAI 文本模型限流守卫（v2：首字延迟计数触发 + 账号级暂停 + 真实流量恢复）。
+// OpenAI 文本模型限流守卫（v3：30s 首字计数触发 + 账号级暂停 + 最低可用账号保护）。
 //
 // 目标：只针对 platform=openai 账户的文本模型，在「上游 429」或「首字延迟持续异常」时
 // 临时停掉该 (账号, 模型) 的调度，请求自动转到同组其他正常账号；冷却到期自动恢复，
@@ -24,12 +25,13 @@ import (
 //   - 配置与运行状态全部放 Redis，带内置默认值；Redis 故障 / 配置缺失 / 坏 JSON 一律
 //     fail-open（不做任何状态变更）。默认 enabled=false、dry_run=true。
 //   - 判定只看首字延迟（first_token_ms）与失败/超时；输出 token 速度不作为判据。
-//   - v2 触发：最近 lookback 窗口内，达到以下任一即暂停（不再用旧的 peer 相对判据/连续判据）：
-//       1) 首字 ≥20s 的样本累计达到 10 次；
-//       2) 首字 ≥30s（或失败/超时）的样本累计达到 3 次。
+//   - v3 触发（2026-12-18 二次调整）：最近 lookback（默认 10 分钟）窗口内，首字 ≥30s
+//     （或失败/超时）的样本累计 ≥8 次 → 暂停。20s 规则已废除。
 //     冷启动样本（无缓存且大上下文）只在首字 ≥30s 时计入，避免恢复后第一跳误判。
-//   - 冷却默认 15 分钟并指数退避（15→30→60），可用 cooldown_minutes 配置为 5 分钟；
-//     冷却到期后真实流量直接按同一规则重新评估（新样本不会看到冷却前旧样本）。
+//   - 冷却默认 5 分钟，退避后最高 10 分钟（5 → 10，封顶 10）；
+//     冷却到期后真实流量按同一规则重新评估（新样本不会看到冷却前旧样本）。
+//   - 最低可用账号保护：冷却前若该模型当前可调度账号数 - 1 < min_available_accounts_per_model
+//     （默认 2）则跳过，不再冷却，等待已冷却账号恢复。4xx/5xx 上游响应不再计入 bad 样本。
 //   - 恢复后不迁回已绑定其他账号的热会话（既有粘性会话语义），因此不会二次破坏
 //     用户在上游的缓存；新会话按账号 priority 自然优先回低价账号。
 //
@@ -60,7 +62,7 @@ type OpenAITextGuardSample struct {
 	TTFTMs  int   `json:"ttft_ms"`
 	// Cold 表示该请求没有命中上游缓存且输入较大（恢复后的第一跳），阈值单独放宽。
 	Cold bool `json:"cold"`
-	// Bad 表示请求失败/超时/流中断，没有可用的首字延迟。
+	// Bad 表示被计入的失败/超时/流中断（4xx/5xx 上游响应在调用方已过滤），没有可用的首字延迟。
 	Bad bool `json:"bad"`
 }
 
@@ -118,6 +120,12 @@ type openAIModelRateLimitIfLaterWriter interface {
 	SetModelRateLimitIfLater(ctx context.Context, id int64, scope string, resetAt time.Time, reason string) (bool, error)
 }
 
+// openAITextGuardSchedulableCounter 是可选的「该模型当前可调度账号数」查询接口，
+// 由 repository 层的 *accountRepository 实现；用于最低可用账号保护。
+type openAITextGuardSchedulableCounter interface {
+	CountOpenAITextGuardSchedulableAccounts(ctx context.Context, modelKey string) (int, error)
+}
+
 // ---------------------------------------------------------------------------
 // 配置
 // ---------------------------------------------------------------------------
@@ -125,8 +133,6 @@ type openAIModelRateLimitIfLaterWriter interface {
 type openAITextGuardFastSettings struct {
 	Enabled         bool
 	Lookback        time.Duration
-	TTFT20          time.Duration
-	TTFT20Count     int
 	TTFT30          time.Duration
 	TTFT30Count     int
 	ColdInputTokens int
@@ -135,24 +141,25 @@ type openAITextGuardFastSettings struct {
 }
 
 type openAITextRateLimitGuardSettings struct {
-	Enabled                     bool
-	DryRun                      bool
-	AccountAllowlist            []int64
-	AccountDenylist             []int64
-	ModelsMode                  string
-	AllowPrefixes               []string
-	DenyPrefixes                []string
-	DenyMode                    string
-	Fast                        openAITextGuardFastSettings
-	HTTP429Enabled              bool
-	HTTP429Cooldown             time.Duration
-	Cooldown                    time.Duration
-	MinCooldown                 time.Duration
-	MaxCooldown                 time.Duration
-	BackoffEnabled              bool
-	BackoffFactor               float64
-	BackoffReset                time.Duration
-	MaxConcurrentCooledPerModel int
+	Enabled                      bool
+	DryRun                       bool
+	AccountAllowlist             []int64
+	AccountDenylist              []int64
+	ModelsMode                   string
+	AllowPrefixes                []string
+	DenyPrefixes                 []string
+	DenyMode                     string
+	Fast                         openAITextGuardFastSettings
+	HTTP429Enabled               bool
+	HTTP429Cooldown              time.Duration
+	Cooldown                     time.Duration
+	MinCooldown                  time.Duration
+	MaxCooldown                  time.Duration
+	BackoffEnabled               bool
+	BackoffFactor                float64
+	BackoffReset                 time.Duration
+	MaxConcurrentCooledPerModel  int
+	MinAvailableAccountsPerModel int
 }
 
 var openAITextGuardDefaultDenyPrefixes = []string{
@@ -177,23 +184,22 @@ func defaultOpenAITextRateLimitGuardSettings() openAITextRateLimitGuardSettings 
 		Fast: openAITextGuardFastSettings{
 			Enabled:         true,
 			Lookback:        10 * time.Minute,
-			TTFT20:          20 * time.Second,
-			TTFT20Count:     10,
 			TTFT30:          30 * time.Second,
-			TTFT30Count:     3,
+			TTFT30Count:     8,
 			ColdInputTokens: 50000,
 			ColdTTFT:        30 * time.Second,
 			MaxSamples:      32,
 		},
-		HTTP429Enabled:              true,
-		HTTP429Cooldown:             120 * time.Second,
-		Cooldown:                    15 * time.Minute,
-		MinCooldown:                 5 * time.Minute,
-		MaxCooldown:                 60 * time.Minute,
-		BackoffEnabled:              true,
-		BackoffFactor:               2.0,
-		BackoffReset:                30 * time.Minute,
-		MaxConcurrentCooledPerModel: 2,
+		HTTP429Enabled:               true,
+		HTTP429Cooldown:              120 * time.Second,
+		Cooldown:                     5 * time.Minute,
+		MinCooldown:                  5 * time.Minute,
+		MaxCooldown:                  10 * time.Minute,
+		BackoffEnabled:               true,
+		BackoffFactor:                2.0,
+		BackoffReset:                 30 * time.Minute,
+		MaxConcurrentCooledPerModel:  2,
+		MinAvailableAccountsPerModel: 2,
 	}
 }
 
@@ -207,8 +213,6 @@ type openAITextGuardRawModels struct {
 type openAITextGuardRawFast struct {
 	Enabled         *bool `json:"enabled"`
 	LookbackSeconds *int  `json:"lookback_seconds"`
-	TTFT20Ms        *int  `json:"ttft20_ms"`
-	TTFT20Count     *int  `json:"ttft20_count"`
 	TTFT30Ms        *int  `json:"ttft30_ms"`
 	TTFT30Count     *int  `json:"ttft30_count"`
 	ColdInputTokens *int  `json:"cold_input_tokens"`
@@ -228,18 +232,19 @@ type openAITextGuardRawBackoff struct {
 }
 
 type openAITextGuardRawSettings struct {
-	Enabled                     *bool                      `json:"enabled"`
-	DryRun                      *bool                      `json:"dry_run"`
-	AccountAllowlist            []int64                    `json:"account_allowlist"`
-	AccountDenylist             []int64                    `json:"account_denylist"`
-	Models                      *openAITextGuardRawModels  `json:"models"`
-	Fast                        *openAITextGuardRawFast    `json:"fast"`
-	HTTP429                     *openAITextGuardRawHTTP429 `json:"http429"`
-	CooldownMinutes             *int                       `json:"cooldown_minutes"`
-	MinCooldownMinutes          *int                       `json:"min_cooldown_minutes"`
-	MaxCooldownMinutes          *int                       `json:"max_cooldown_minutes"`
-	Backoff                     *openAITextGuardRawBackoff `json:"backoff"`
-	MaxConcurrentCooledPerModel *int                       `json:"max_concurrent_cooled_per_model"`
+	Enabled                      *bool                      `json:"enabled"`
+	DryRun                       *bool                      `json:"dry_run"`
+	AccountAllowlist             []int64                    `json:"account_allowlist"`
+	AccountDenylist              []int64                    `json:"account_denylist"`
+	Models                       *openAITextGuardRawModels  `json:"models"`
+	Fast                         *openAITextGuardRawFast    `json:"fast"`
+	HTTP429                      *openAITextGuardRawHTTP429 `json:"http429"`
+	CooldownMinutes              *int                       `json:"cooldown_minutes"`
+	MinCooldownMinutes           *int                       `json:"min_cooldown_minutes"`
+	MaxCooldownMinutes           *int                       `json:"max_cooldown_minutes"`
+	Backoff                      *openAITextGuardRawBackoff `json:"backoff"`
+	MaxConcurrentCooledPerModel  *int                       `json:"max_concurrent_cooled_per_model"`
+	MinAvailableAccountsPerModel *int                       `json:"min_available_accounts_per_model"`
 }
 
 func openAITextGuardClampInt(value, minValue, maxValue int) int {
@@ -341,18 +346,13 @@ func parseOpenAITextRateLimitGuardSettings(raw string) (openAITextRateLimitGuard
 	if fast := parsed.Fast; fast != nil {
 		cfg.Fast.Enabled = openAITextGuardBoolOr(fast.Enabled, cfg.Fast.Enabled)
 		cfg.Fast.Lookback = time.Duration(openAITextGuardIntOr(fast.LookbackSeconds, int(cfg.Fast.Lookback.Seconds()), 60, 3600)) * time.Second
-		cfg.Fast.TTFT20 = time.Duration(openAITextGuardIntOr(fast.TTFT20Ms, int(cfg.Fast.TTFT20.Milliseconds()), 1000, 600000)) * time.Millisecond
-		cfg.Fast.TTFT20Count = openAITextGuardIntOr(fast.TTFT20Count, cfg.Fast.TTFT20Count, 1, 256)
 		cfg.Fast.TTFT30 = time.Duration(openAITextGuardIntOr(fast.TTFT30Ms, int(cfg.Fast.TTFT30.Milliseconds()), 1000, 600000)) * time.Millisecond
 		cfg.Fast.TTFT30Count = openAITextGuardIntOr(fast.TTFT30Count, cfg.Fast.TTFT30Count, 1, 256)
-		if cfg.Fast.TTFT30 < cfg.Fast.TTFT20 {
-			cfg.Fast.TTFT30 = cfg.Fast.TTFT20
-		}
 		cfg.Fast.ColdInputTokens = openAITextGuardIntOr(fast.ColdInputTokens, cfg.Fast.ColdInputTokens, 0, 10000000)
 		cfg.Fast.ColdTTFT = time.Duration(openAITextGuardIntOr(fast.ColdTTFTMs, int(cfg.Fast.ColdTTFT.Milliseconds()), 0, 600000)) * time.Millisecond
 		cfg.Fast.MaxSamples = openAITextGuardIntOr(fast.MaxSamples, cfg.Fast.MaxSamples, 8, 256)
-		if need := max(cfg.Fast.TTFT20Count, cfg.Fast.TTFT30Count); cfg.Fast.MaxSamples < need {
-			cfg.Fast.MaxSamples = need
+		if cfg.Fast.MaxSamples < cfg.Fast.TTFT30Count {
+			cfg.Fast.MaxSamples = cfg.Fast.TTFT30Count
 		}
 	}
 
@@ -381,6 +381,7 @@ func parseOpenAITextRateLimitGuardSettings(raw string) (openAITextRateLimitGuard
 	}
 
 	cfg.MaxConcurrentCooledPerModel = openAITextGuardIntOr(parsed.MaxConcurrentCooledPerModel, cfg.MaxConcurrentCooledPerModel, 1, 64)
+	cfg.MinAvailableAccountsPerModel = openAITextGuardIntOr(parsed.MinAvailableAccountsPerModel, cfg.MinAvailableAccountsPerModel, 0, 100)
 	return cfg, nil
 }
 
@@ -451,8 +452,6 @@ func openAITextGuardMode(cfg openAITextRateLimitGuardSettings) string {
 }
 
 type openAITextGuardTriggerParams struct {
-	TTFT20Ms    int
-	TTFT20Count int
 	TTFT30Ms    int
 	TTFT30Count int
 	ColdTTFTMs  int
@@ -460,28 +459,26 @@ type openAITextGuardTriggerParams struct {
 
 func openAITextGuardTriggerParamsFor(cfg openAITextRateLimitGuardSettings) openAITextGuardTriggerParams {
 	return openAITextGuardTriggerParams{
-		TTFT20Ms:    int(cfg.Fast.TTFT20.Milliseconds()),
-		TTFT20Count: cfg.Fast.TTFT20Count,
 		TTFT30Ms:    int(cfg.Fast.TTFT30.Milliseconds()),
 		TTFT30Count: cfg.Fast.TTFT30Count,
 		ColdTTFTMs:  int(cfg.Fast.ColdTTFT.Milliseconds()),
 	}
 }
 
-// openAITextGuardSampleCounts 返回一条样本是否计入 20s/30s 阈值。
-//   - 失败/超时样本一律计入 20s 与 30s 计数；
+// openAITextGuardSampleIsSlow30 返回一条样本是否计入 30s 阈值。
+//   - 失败/超时样本计入；
 //   - 冷启动样本（无缓存且大上下文）只有在首字 ≥ cold_ttft_ms 时才计入，避免恢复后第一跳误判；
 //   - 普通样本按实际首字延迟与阈值的 ≥ 比较计入。
-func openAITextGuardSampleCounts(sample OpenAITextGuardSample, params openAITextGuardTriggerParams) (count20 bool, count30 bool) {
+func openAITextGuardSampleIsSlow30(sample OpenAITextGuardSample, params openAITextGuardTriggerParams) bool {
 	if sample.Bad {
-		return true, true
+		return true
 	}
 	if sample.Cold {
 		if params.ColdTTFTMs <= 0 || sample.TTFTMs < params.ColdTTFTMs {
-			return false, false
+			return false
 		}
 	}
-	return sample.TTFTMs >= params.TTFT20Ms, sample.TTFTMs >= params.TTFT30Ms
+	return sample.TTFTMs >= params.TTFT30Ms
 }
 
 type openAITextGuardTriggerDecision struct {
@@ -489,26 +486,18 @@ type openAITextGuardTriggerDecision struct {
 	Reason       string
 	SlowSamples  int
 	TotalSamples int
-	Slow20       int
 	Slow30       int
 }
 
 // evaluateOpenAITextGuardTrigger 是 v2 触发判定的纯函数核心（在线与离线回放共用）。
 // own 必须按 EventMs 升序，且已过滤掉 lookback 之外与 ignore_before 之前的样本。
 //
-// 规则（两者任一命中；30s 规则优先判定，因为更严重）：
-//   - 30s 规则：首字 ≥ ttft30_ms（或失败/超时）的样本计数 ≥ ttft30_count（默认 3）；
-//   - 20s 规则：首字 ≥ ttft20_ms 的样本计数 ≥ ttft20_count（默认 10）。
-//
-// 计数基于传入的 own（已按 lookback 截断的近期样本）；不再使用 peer 相对比较。
+// 唯一规则：lookback 窗口内，首字 ≥ ttft30_ms（或失败/超时）的样本计数 ≥ ttft30_count
+// （默认 8）→ 触发。20s 规则已按用户要求废除，不再有 Slow20/TTFT20 字段。
 func evaluateOpenAITextGuardTrigger(own []OpenAITextGuardSample, params openAITextGuardTriggerParams) openAITextGuardTriggerDecision {
 	decision := openAITextGuardTriggerDecision{TotalSamples: len(own)}
 	for _, sample := range own {
-		count20, count30 := openAITextGuardSampleCounts(sample, params)
-		if count20 {
-			decision.Slow20++
-		}
-		if count30 {
+		if openAITextGuardSampleIsSlow30(sample, params) {
 			decision.Slow30++
 		}
 	}
@@ -516,13 +505,6 @@ func evaluateOpenAITextGuardTrigger(own []OpenAITextGuardSample, params openAITe
 		decision.Trip = true
 		decision.Reason = "ttft30_count"
 		decision.SlowSamples = decision.Slow30
-		return decision
-	}
-	if params.TTFT20Count > 0 && decision.Slow20 >= params.TTFT20Count {
-		decision.Trip = true
-		decision.Reason = "ttft20_count"
-		decision.SlowSamples = decision.Slow20
-		return decision
 	}
 	return decision
 }
@@ -802,7 +784,6 @@ func (rt *openAITextGuardRuntime) process(event openAITextGuardEvent) {
 			"reason", decision.Reason,
 			"slow_samples", decision.SlowSamples,
 			"total_samples", decision.TotalSamples,
-			"slow20", decision.Slow20,
 			"slow30", decision.Slow30,
 			"dry_run", true,
 		)
@@ -832,6 +813,23 @@ func (rt *openAITextGuardRuntime) trip(
 	nowMs := now.UnixMilli()
 	until := now.Add(cooldown)
 	untilMs := until.UnixMilli()
+
+	if cfg.MinAvailableAccountsPerModel > 0 {
+		if counter, ok := rl.accountRepo.(openAITextGuardSchedulableCounter); ok {
+			availCtx, cancel := context.WithTimeout(context.Background(), openAITextGuardDBTimeout)
+			available, err := counter.CountOpenAITextGuardSchedulableAccounts(availCtx, model)
+			cancel()
+			if err != nil {
+				slog.Warn("openai_text_guard_availability_check_failed", "account_id", accountID, "model", model, "error", err)
+				return false
+			}
+			if available-1 < cfg.MinAvailableAccountsPerModel {
+				slog.Info("openai_text_guard_skipped", "reason", "min_available_accounts", "account_id", accountID, "model", model,
+					"available", available, "min_available", cfg.MinAvailableAccountsPerModel)
+				return false
+			}
+		}
+	}
 
 	slot, err := cache.ReserveOpenAITextGuardCooledSlot(ctx, model, accountID, untilMs, nowMs, cfg.MaxConcurrentCooledPerModel)
 	if err != nil {
@@ -911,7 +909,6 @@ func (rt *openAITextGuardRuntime) trip(
 		"reason", decision.Reason,
 		"slow_samples", decision.SlowSamples,
 		"total_samples", decision.TotalSamples,
-		"slow20", decision.Slow20,
 		"slow30", decision.Slow30,
 		"cooldown_minutes", cooldown.Minutes(),
 		"trips", next.Trips,
@@ -1084,4 +1081,18 @@ func runOpenAITextGuardAccountCleared(ctx context.Context, accountID int64) {
 	if err := cache.ClearOpenAITextGuardAccount(clearCtx, accountID, tokens); err != nil {
 		openAITextGuard.logCacheError("clear_account", err)
 	}
+}
+
+// openAITextGuardShouldCountFailure 判断一个失败结果是否应计入首字守卫的 bad 样本。
+// 4xx/5xx 上游响应（含 429）由既有调度/429 机制负责，不再作为 TTFT 失败计数，
+// 避免账号请求报错把最后两个兜底账号也推进冷却。真正的超时/网络错误（无状态码）仍计入。
+func openAITextGuardShouldCountFailure(err error) bool {
+	if err == nil {
+		return true
+	}
+	var upstreamErr *UpstreamFailoverError
+	if errors.As(err, &upstreamErr) && upstreamErr != nil && upstreamErr.StatusCode >= 400 && upstreamErr.StatusCode <= 599 {
+		return false
+	}
+	return true
 }

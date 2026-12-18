@@ -206,9 +206,10 @@ type openAITextGuardRepoWrite struct {
 
 type openAITextGuardRepoStub struct {
 	AccountRepository
-	mu       sync.Mutex
-	writes   []openAITextGuardRepoWrite
-	writeErr error
+	mu                sync.Mutex
+	writes            []openAITextGuardRepoWrite
+	writeErr          error
+	availableAccounts int
 }
 
 func (s *openAITextGuardRepoStub) SetModelRateLimitIfLater(_ context.Context, id int64, scope string, resetAt time.Time, reason string) (bool, error) {
@@ -225,6 +226,18 @@ func (s *openAITextGuardRepoStub) snapshot() []openAITextGuardRepoWrite {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]openAITextGuardRepoWrite(nil), s.writes...)
+}
+
+// CountOpenAITextGuardSchedulableAccounts makes the stub implement the optional
+// minimum-available-accounts counter. Default 100 lets old tests pass; a test can
+// set availableAccounts to exercise the floor.
+func (s *openAITextGuardRepoStub) CountOpenAITextGuardSchedulableAccounts(_ context.Context, _ string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.availableAccounts > 0 {
+		return s.availableAccounts, nil
+	}
+	return 100, nil
 }
 
 // openAITextGuardLegacyRepoStub 只实现接口里的 SetModelRateLimit（无原子写），
@@ -296,14 +309,14 @@ func TestOpenAITextGuardRuntime_TripsAndWritesModelRateLimit(t *testing.T) {
 	require.NotZero(t, cache.sampleCount(1045, openAITextGuardTestModel), "allowlist gates evaluation, not sampling")
 	require.Empty(t, cache.state[openAITextGuardFakeKey(1045, openAITextGuardTestModel)], "non-allowlisted accounts are never evaluated")
 
-	// 旧规则（最近 5 条里 3 条慢）不再触发：3 条 21s 样本不满足任何 v2 阈值。
-	for i := 0; i < 3; i++ {
+	// 20 秒的样本已不再计入（旧 20s 规则已废）。
+	for i := 0; i < 20; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 21_000)
 	}
-	require.Empty(t, repo.snapshot(), "three 20s samples must not trip v2 rules")
+	require.Empty(t, repo.snapshot(), "20s samples must not trip the 30s-only v3 rule")
 
-	// 第三条 ≥30s 样本（累计 3 条）立即触发 30s 规则。
-	for i := 0; i < 3; i++ {
+	// 第 8 条 ≥30s 样本触发 30s 规则（默认 10 分钟窗口 × 8 次）。
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 	}
 
@@ -312,7 +325,7 @@ func TestOpenAITextGuardRuntime_TripsAndWritesModelRateLimit(t *testing.T) {
 	require.Equal(t, int64(1102), writes[0].id)
 	require.Equal(t, openAITextGuardTestModel, writes[0].scope)
 	require.Equal(t, openAITextRateLimitGuardReason, writes[0].reason)
-	require.WithinDuration(t, time.Now().Add(15*time.Minute), writes[0].until, time.Minute)
+	require.WithinDuration(t, time.Now().Add(5*time.Minute), writes[0].until, time.Minute)
 
 	cache.mu.Lock()
 	state := cache.state[openAITextGuardFakeKey(1102, openAITextGuardTestModel)]
@@ -332,23 +345,26 @@ func TestOpenAITextGuardRuntime_TripsAndWritesModelRateLimit(t *testing.T) {
 	require.Len(t, repo.snapshot(), 1)
 }
 
-func TestOpenAITextGuardRuntime_Ten20sSamplesTrip(t *testing.T) {
+func TestOpenAITextGuardRuntime_20sSamplesNoLongerTrip(t *testing.T) {
 	_, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
 
-	for i := 0; i < 9; i++ {
+	for i := 0; i < 20; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 21_000)
 	}
-	require.Empty(t, repo.snapshot(), "9 samples at 20s must not trip")
-	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 21_000)
+	require.Empty(t, repo.snapshot(), "20s samples no longer count after removing the 20s rule")
 
-	require.Len(t, repo.snapshot(), 1, "10 samples at 20s must trip")
-	require.Equal(t, openAITextRateLimitGuardReason, repo.snapshot()[0].reason)
+	for i := 0; i < 7; i++ {
+		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 30_000)
+	}
+	require.Empty(t, repo.snapshot(), "7 x >=30s do not trip the 8-count rule")
+	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 30_000)
+	require.Len(t, repo.snapshot(), 1, "8 x >=30s should trip")
 }
 
 func TestOpenAITextGuardRuntime_DryRunNeverWrites(t *testing.T) {
 	cache, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":true}`)
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 	}
 
@@ -364,8 +380,8 @@ func TestOpenAITextGuardRuntime_DryRunNeverWrites(t *testing.T) {
 func TestOpenAITextGuardRuntime_ModeSwitchDoesNotCountOldSamples(t *testing.T) {
 	cache, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":true}`)
 
-	// dry-run 期间积累的 3 条 ≥30s 样本：不写库（仅 would-trip）。
-	for i := 0; i < 3; i++ {
+	// dry-run 期间积累的 8 条 ≥30s 样本：不写库（仅 would-trip）。
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 	}
 	require.Empty(t, repo.snapshot())
@@ -380,11 +396,12 @@ func TestOpenAITextGuardRuntime_ModeSwitchDoesNotCountOldSamples(t *testing.T) {
 	cache.mu.Unlock()
 
 	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000) // reset + ignored
-	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000) // count 1
-	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000) // count 2
+	for i := 0; i < 7; i++ {
+		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000) // count 1..7
+	}
 	require.Empty(t, repo.snapshot(), "old dry-run samples must not count after switching to live")
 
-	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000) // count 3 -> trip
+	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000) // count 8 -> trip
 	require.Len(t, repo.snapshot(), 1, "fresh live samples still trip")
 }
 
@@ -398,19 +415,19 @@ func TestOpenAITextGuardRuntime_CooldownBackoff(t *testing.T) {
 		CooldownUntilMs: nowMs - 1000,
 	}
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 	}
 
 	writes := repo.snapshot()
 	require.Len(t, writes, 1)
-	require.WithinDuration(t, time.Now().Add(30*time.Minute), writes[0].until, time.Minute, "second trip backs off to 30 minutes")
+	require.WithinDuration(t, time.Now().Add(10*time.Minute), writes[0].until, time.Minute, "second trip backs off to the 10-minute max")
 	cache.mu.Lock()
 	trips := cache.state[openAITextGuardFakeKey(1102, openAITextGuardTestModel)].Trips
 	cache.mu.Unlock()
 	require.Equal(t, 2, trips)
 
-	// 冷却结束并连续健康满 30 分钟后，退避计数清零（下一次仍为 15 分钟）。
+	// 冷却结束并连续健康满 30 分钟后，退避计数清零（下一次回到 5 分钟）。
 	cache2, repo2, rl2 := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
 	cache2.mu.Lock()
 	cache2.state[openAITextGuardFakeKey(1102, openAITextGuardTestModel)] = OpenAITextGuardState{
@@ -420,25 +437,25 @@ func TestOpenAITextGuardRuntime_CooldownBackoff(t *testing.T) {
 		CooldownUntilMs: nowMs - 31*60*1000,
 	}
 	cache2.mu.Unlock()
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl2, 1102, openAITextGuardTestModel, 31_000)
 	}
 	writes2 := repo2.snapshot()
 	require.Len(t, writes2, 1)
-	require.WithinDuration(t, time.Now().Add(15*time.Minute), writes2[0].until, time.Minute, "backoff resets after 30 healthy minutes")
+	require.WithinDuration(t, time.Now().Add(5*time.Minute), writes2[0].until, time.Minute, "backoff resets after 30 healthy minutes")
 }
 
 func TestOpenAITextGuardRuntime_CooledCapAndWriteFailureRollback(t *testing.T) {
 	t.Run("cooled cap blocks a third account", func(t *testing.T) {
 		_, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
 		for _, accountID := range []int64{1102, 1049} {
-			for i := 0; i < 3; i++ {
+			for i := 0; i < 8; i++ {
 				openAITextGuardFeed(rl, accountID, openAITextGuardTestModel, 31_000)
 			}
 		}
 		require.Len(t, repo.snapshot(), 2)
 
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 8; i++ {
 			openAITextGuardFeed(rl, 1045, openAITextGuardTestModel, 31_000)
 		}
 		require.Len(t, repo.snapshot(), 2, "max_concurrent_cooled_per_model=2 blocks the third cooldown")
@@ -447,7 +464,7 @@ func TestOpenAITextGuardRuntime_CooledCapAndWriteFailureRollback(t *testing.T) {
 	t.Run("db write failure releases tripped and cooled", func(t *testing.T) {
 		cache, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
 		repo.writeErr = errors.New("db down")
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 8; i++ {
 			openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 		}
 		require.Empty(t, repo.snapshot())
@@ -465,7 +482,7 @@ func TestOpenAITextGuardRuntime_FallsBackToLegacyWriter(t *testing.T) {
 	legacy := &openAITextGuardLegacyRepoStub{}
 	rl := &RateLimitService{accountRepo: legacy, tempUnschedCache: cache}
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 	}
 
@@ -526,10 +543,25 @@ func TestOpenAITextGuardRuntime_429FastChannel(t *testing.T) {
 	})
 }
 
+func TestOpenAITextGuardRuntime_MinAvailableAccountsProtection(t *testing.T) {
+	_, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
+	// Simulate a small pool: 2 available before this trip => after trip 1 < min(2), must skip.
+	repo.availableAccounts = 2
+	for i := 0; i < 8; i++ {
+		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
+	}
+	require.Empty(t, repo.snapshot(), "min available accounts floor must prevent cooling the last-but-one account")
+
+	// 3 available before => after trip 2 == min(2), allowed.
+	repo.availableAccounts = 3
+	openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
+	require.Len(t, repo.snapshot(), 1)
+}
+
 func TestOpenAITextGuardRuntime_ClearAccountHook(t *testing.T) {
 	cache, repo, rl := newOpenAITextGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 8; i++ {
 		openAITextGuardFeed(rl, 1102, openAITextGuardTestModel, 31_000)
 	}
 	require.Len(t, repo.snapshot(), 1)
