@@ -17,7 +17,6 @@ func TestParseOpenAICacheGuardSettings(t *testing.T) {
 		require.Equal(t, 10, cfg.SampleRequests)
 		require.InDelta(t, 0.80, cfg.MinCacheHitRate, 1e-9)
 		require.Equal(t, 1024, cfg.MinPromptTokens)
-		require.Equal(t, []string{"AsyncOpenAI/Python"}, cfg.IgnoreZeroCacheUserAgentPrefixes)
 		require.Equal(t, 24*time.Hour, cfg.SessionTTL)
 	})
 
@@ -36,7 +35,6 @@ func TestParseOpenAICacheGuardSettings(t *testing.T) {
 			"sample_requests":999,
 			"min_cache_hit_rate":2,
 			"min_prompt_tokens":-5,
-			"ignore_zero_cache_user_agent_prefixes":[" AsyncOpenAI/Python ","asyncopenai/python","Kelivo"],
 			"session_ttl_seconds":1
 		}`)
 		require.NoError(t, err)
@@ -46,14 +44,7 @@ func TestParseOpenAICacheGuardSettings(t *testing.T) {
 		require.Equal(t, 100, cfg.SampleRequests)
 		require.Equal(t, 1.0, cfg.MinCacheHitRate)
 		require.Equal(t, 0, cfg.MinPromptTokens)
-		require.Equal(t, []string{"AsyncOpenAI/Python", "Kelivo"}, cfg.IgnoreZeroCacheUserAgentPrefixes)
 		require.Equal(t, 60*time.Second, cfg.SessionTTL)
-	})
-
-	t.Run("explicit empty ignore list disables UA exemption", func(t *testing.T) {
-		cfg, err := parseOpenAICacheGuardSettings(`{"ignore_zero_cache_user_agent_prefixes":[]}`)
-		require.NoError(t, err)
-		require.Empty(t, cfg.IgnoreZeroCacheUserAgentPrefixes)
 	})
 
 	t.Run("empty group list keeps safe default group 5", func(t *testing.T) {
@@ -74,17 +65,6 @@ func TestOpenAICacheGuardScope(t *testing.T) {
 	require.True(t, openAICacheGuardAccountInScope([]int64{7}, cfg))
 }
 
-func TestOpenAICacheGuardZeroCacheIgnored(t *testing.T) {
-	cfg := defaultOpenAICacheGuardSettings()
-	require.True(t, openAICacheGuardZeroCacheIgnored("AsyncOpenAI/Python 2.48.0", cfg))
-	require.True(t, openAICacheGuardZeroCacheIgnored("asyncopenai/python", cfg))
-	require.False(t, openAICacheGuardZeroCacheIgnored("Codex Desktop/0.178.0-alpha.5", cfg))
-	require.False(t, openAICacheGuardZeroCacheIgnored("", cfg))
-
-	cfg.IgnoreZeroCacheUserAgentPrefixes = nil
-	require.False(t, openAICacheGuardZeroCacheIgnored("AsyncOpenAI/Python 2.48.0", cfg))
-}
-
 func TestShouldStopOpenAICacheGuardSession(t *testing.T) {
 	cfg := defaultOpenAICacheGuardSettings()
 	cfg.Enabled = true
@@ -95,6 +75,18 @@ func TestShouldStopOpenAICacheGuardSession(t *testing.T) {
 		rate, stop := shouldStopOpenAICacheGuardSession(snapshot, cfg)
 		require.InDelta(t, 0.79, rate, 1e-9)
 		require.True(t, stop)
+	})
+
+	t.Run("completely zero cache is normal for any user agent", func(t *testing.T) {
+		snapshot := OpenAICacheGuardSessionSnapshot{Count: 10, PromptTokens: 100_000, CacheReadTokens: 0}
+		_, stop := shouldStopOpenAICacheGuardSession(snapshot, cfg)
+		require.False(t, stop, "cache_read_tokens total 0 must be treated as no-cache normal")
+	})
+
+	t.Run("any cache present but far below threshold stops", func(t *testing.T) {
+		snapshot := OpenAICacheGuardSessionSnapshot{Count: 10, PromptTokens: 100_000, CacheReadTokens: 1}
+		_, stop := shouldStopOpenAICacheGuardSession(snapshot, cfg)
+		require.True(t, stop, "cache_read_tokens >0 makes it a low-cache candidate")
 	})
 
 	t.Run("exactly 80% does not stop", func(t *testing.T) {

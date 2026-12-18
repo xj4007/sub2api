@@ -203,23 +203,32 @@ func TestOpenAICacheGuardRuntime_GroupScopeAndModelScope(t *testing.T) {
 	require.Zero(t, cache.count(), "image models are out of scope")
 
 	for i := 0; i < 10; i++ {
-		feedOpenAICacheGuard(rl, openAICacheGuardEventOpts{groups: []int64{5}, cache: 0})
+		feedOpenAICacheGuard(rl, openAICacheGuardEventOpts{groups: []int64{5}, cache: 1_000})
 	}
 	require.Equal(t, []int64{1044}, repo.snapshot())
 }
 
-func TestOpenAICacheGuardRuntime_AsyncOpenAIPythonZeroCacheExemption(t *testing.T) {
-	_, repo, rl := newOpenAICacheGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
+func TestOpenAICacheGuardRuntime_ZeroCacheIsNormalForAllUserAgents(t *testing.T) {
+	cache, repo, rl := newOpenAICacheGuardTestRuntime(t, `{"enabled":true,"dry_run":false}`)
 
-	// 0-cache AsyncOpenAI/Python requests are normal and must not be counted or stop.
+	// Completely zero-cache requests are normal for any UA (custom UA included): count them,
+	// but don't stop. This is not a UA allowlist.
+	for i := 0; i < 20; i++ {
+		feedOpenAICacheGuard(rl, openAICacheGuardEventOpts{ua: "CustomClient/9.9 (my-agent)", session: "s-custom-zero", cache: 0})
+	}
+	require.Empty(t, repo.snapshot())
+	require.Equal(t, 20, cache.count(), "zero-cache requests are still counted, just not stopping")
+
+	// AsyncOpenAI/Python gets the same universal rule.
 	for i := 0; i < 20; i++ {
 		feedOpenAICacheGuard(rl, openAICacheGuardEventOpts{ua: "AsyncOpenAI/Python 2.48.0", session: "s-async-zero", cache: 0})
 	}
 	require.Empty(t, repo.snapshot())
 
-	// If cache exists but is still far below the threshold, it is counted and stops.
+	// Once any cache exists but the 10-request cumulative rate is far below 80%, stop applies
+	// to any UA too.
 	for i := 0; i < 10; i++ {
-		feedOpenAICacheGuard(rl, openAICacheGuardEventOpts{ua: "AsyncOpenAI/Python 2.48.0", session: "s-async-low", cache: 1_000})
+		feedOpenAICacheGuard(rl, openAICacheGuardEventOpts{ua: "CustomClient/9.9 (my-agent)", session: "s-custom-low", cache: 1_000})
 	}
 	require.Equal(t, []int64{1044}, repo.snapshot())
 }

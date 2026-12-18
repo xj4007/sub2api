@@ -23,8 +23,9 @@ import (
 //         cache_read_tokens / (input_tokens + cache_read_tokens + cache_creation_tokens)
 //     在第 10 次请求时低于 80% 则停止该账号调度。input_tokens 在这里是未命中缓存的
 //     输入，因此分母是该会话前 10 次请求的总输入 token。
-//   - AsyncOpenAI/Python 这类客户端的 0 缓存请求视为正常：命中前缀时仅忽略
-//     cache_read_tokens == 0 的请求；如果存在缓存但命中率仍然很低，请求照常计入。
+//   - 完全不产生缓存（该 session 前 10 次 cache_read_tokens 合计为 0）视为正常，任何
+//     User-Agent 都一样，不按 UA 白名单/黑名单判断；如果存在缓存（合计 >0）但累计
+//     命中率 <80%，则按低缓存处理。自定义 UA 与 AsyncOpenAI/Python 使用同一规则。
 //   - 不新增数据库表/列：只复用既有的 accounts.schedulable 字段与 SetSchedulable 路径；
 //     配置、会话计数、日志都走 Redis + 进程内运行时。Redis 故障 fail-open（不写 DB）。
 //   - 默认 enabled=false、dry_run=true；dry_run 只累计会话并输出 would_stop 日志。
@@ -63,38 +64,35 @@ type OpenAICacheGuardCache interface {
 }
 
 type openAICacheGuardSettings struct {
-	Enabled                          bool
-	DryRun                           bool
-	GroupIDs                         []int64
-	SampleRequests                   int
-	MinCacheHitRate                  float64
-	MinPromptTokens                  int
-	IgnoreZeroCacheUserAgentPrefixes []string
-	SessionTTL                       time.Duration
+	Enabled         bool
+	DryRun          bool
+	GroupIDs        []int64
+	SampleRequests  int
+	MinCacheHitRate float64
+	MinPromptTokens int
+	SessionTTL      time.Duration
 }
 
 func defaultOpenAICacheGuardSettings() openAICacheGuardSettings {
 	return openAICacheGuardSettings{
-		Enabled:                          false,
-		DryRun:                           true,
-		GroupIDs:                         []int64{openAICacheGuardDefaultGroupID},
-		SampleRequests:                   10,
-		MinCacheHitRate:                  0.80,
-		MinPromptTokens:                  1024,
-		IgnoreZeroCacheUserAgentPrefixes: []string{"AsyncOpenAI/Python"},
-		SessionTTL:                       24 * time.Hour,
+		Enabled:         false,
+		DryRun:          true,
+		GroupIDs:        []int64{openAICacheGuardDefaultGroupID},
+		SampleRequests:  10,
+		MinCacheHitRate: 0.80,
+		MinPromptTokens: 1024,
+		SessionTTL:      24 * time.Hour,
 	}
 }
 
 type openAICacheGuardRawSettings struct {
-	Enabled                          *bool     `json:"enabled"`
-	DryRun                           *bool     `json:"dry_run"`
-	GroupIDs                         *[]int64  `json:"group_ids"`
-	SampleRequests                   *int      `json:"sample_requests"`
-	MinCacheHitRate                  *float64  `json:"min_cache_hit_rate"`
-	MinPromptTokens                  *int      `json:"min_prompt_tokens"`
-	IgnoreZeroCacheUserAgentPrefixes *[]string `json:"ignore_zero_cache_user_agent_prefixes"`
-	SessionTTLSeconds                *int      `json:"session_ttl_seconds"`
+	Enabled           *bool    `json:"enabled"`
+	DryRun            *bool    `json:"dry_run"`
+	GroupIDs          *[]int64 `json:"group_ids"`
+	SampleRequests    *int     `json:"sample_requests"`
+	MinCacheHitRate   *float64 `json:"min_cache_hit_rate"`
+	MinPromptTokens   *int     `json:"min_prompt_tokens"`
+	SessionTTLSeconds *int     `json:"session_ttl_seconds"`
 }
 
 func parseOpenAICacheGuardSettings(raw string) (openAICacheGuardSettings, error) {
@@ -133,23 +131,6 @@ func parseOpenAICacheGuardSettings(raw string) (openAICacheGuardSettings, error)
 	cfg.MinCacheHitRate = openAITextGuardFloatOr(parsed.MinCacheHitRate, cfg.MinCacheHitRate, 0, 1)
 	cfg.MinPromptTokens = openAITextGuardIntOr(parsed.MinPromptTokens, cfg.MinPromptTokens, 0, 10_000_000)
 	cfg.SessionTTL = time.Duration(openAITextGuardIntOr(parsed.SessionTTLSeconds, int(cfg.SessionTTL.Seconds()), 60, 7*24*3600)) * time.Second
-	if parsed.IgnoreZeroCacheUserAgentPrefixes != nil {
-		prefixes := make([]string, 0, len(*parsed.IgnoreZeroCacheUserAgentPrefixes))
-		seen := make(map[string]struct{}, len(*parsed.IgnoreZeroCacheUserAgentPrefixes))
-		for _, prefix := range *parsed.IgnoreZeroCacheUserAgentPrefixes {
-			prefix = strings.TrimSpace(prefix)
-			if prefix == "" {
-				continue
-			}
-			key := strings.ToLower(prefix)
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			prefixes = append(prefixes, prefix)
-		}
-		cfg.IgnoreZeroCacheUserAgentPrefixes = prefixes
-	}
 	return cfg, nil
 }
 
@@ -167,20 +148,6 @@ func openAICacheGuardAccountInScope(groupIDs []int64, cfg openAICacheGuardSettin
 	return false
 }
 
-func openAICacheGuardZeroCacheIgnored(userAgent string, cfg openAICacheGuardSettings) bool {
-	userAgent = strings.TrimSpace(userAgent)
-	if userAgent == "" {
-		return false
-	}
-	lower := strings.ToLower(userAgent)
-	for _, prefix := range cfg.IgnoreZeroCacheUserAgentPrefixes {
-		if strings.HasPrefix(lower, strings.ToLower(strings.TrimSpace(prefix))) {
-			return true
-		}
-	}
-	return false
-}
-
 func openAICacheGuardHitRate(cacheReadTokens, promptTokens int64) float64 {
 	if promptTokens <= 0 {
 		return 0
@@ -192,6 +159,10 @@ func openAICacheGuardHitRate(cacheReadTokens, promptTokens int64) float64 {
 // 累计缓存命中率严格低于阈值时触发。命中率等于阈值不触发。
 func shouldStopOpenAICacheGuardSession(snapshot OpenAICacheGuardSessionSnapshot, cfg openAICacheGuardSettings) (hitRate float64, stop bool) {
 	if snapshot.Count != cfg.SampleRequests || snapshot.PromptTokens <= 0 {
+		return 0, false
+	}
+	// 完全无缓存（前10次 cache_read 合计 0）视为正常，不能按低缓存停号；与 UA 无关。
+	if snapshot.CacheReadTokens <= 0 {
 		return 0, false
 	}
 	hitRate = openAICacheGuardHitRate(snapshot.CacheReadTokens, snapshot.PromptTokens)
@@ -341,9 +312,6 @@ func (rt *openAICacheGuardRuntime) process(event openAICacheGuardEvent) {
 		return
 	}
 	if !isOpenAITextModelForRateLimitGuard(event.model, defaultOpenAITextRateLimitGuardSettings()) {
-		return
-	}
-	if event.cacheReadTokens == 0 && openAICacheGuardZeroCacheIgnored(event.userAgent, cfg) {
 		return
 	}
 	if event.promptTokens < int64(cfg.MinPromptTokens) {
