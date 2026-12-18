@@ -2,7 +2,7 @@
 
 本文档记录 2026-12-18 新增的“OpenAI 缓存命中守卫”功能：按同一 session 前 10 次请求累计缓存命中率低于 80% 时，自动把 OpenAI 账号置为不可调度（`accounts.schedulable=false`），需要人工验证后手动开启。
 
-> 当前状态：**2026-12-18 晚已随 `a9fbc05ab` 镜像上线五台业务服务器并已启用**。镜像 Tag `xj4007/sub2api:dev-main-a9fbc05ab313-20261218T130133Z`，Digest `sha256:68eaa2e62366fafa467908807346d792f21a47fa136cb97c9ba6853fc27ec05c`；共享 Redis `openai_cache_guard:config` 已设置为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400}`。
+> 当前状态：**2026-12-18 晚已随 `8582db523e65` 镜像上线五台业务服务器并已启用**（UA 一致性修复版）。镜像 Tag `xj4007/sub2api:dev-main-8582db523e65-20261218T135056Z`，Digest `sha256:1f16d414820163b10b99fbb06037c70ba4f0b1b27bce887ae091b0c59a58d082`；共享 Redis `openai_cache_guard:config` 已设置为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400}`。
 
 ## 1. 需求与判定口径
 
