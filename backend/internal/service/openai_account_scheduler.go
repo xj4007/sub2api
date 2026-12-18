@@ -1521,6 +1521,15 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary(""))
 	}
 
+	// 严格优先级调度：只保留当前可调度的最高 priority 档账号；最高档全部不可调度
+	//（含模型级限流/临时停调/停用/不支持模型等）时，下一档自然成为新的最高档。
+	if s.service.openAIStrictPrioritySchedulingActive(ctx, req) {
+		filtered = s.service.filterOpenAIStrictPriorityTier(ctx, req, filtered)
+		if len(filtered) == 0 {
+			return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary("priority_tier_unavailable"))
+		}
+	}
+
 	loadMap := map[int64]*AccountLoadInfo{}
 	if s.service.concurrencyService != nil {
 		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); loadErr == nil {
