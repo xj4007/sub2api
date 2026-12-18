@@ -83,23 +83,15 @@ func TestOpenAITextGuardCache_SamplesOutsideLookbackAreDropped(t *testing.T) {
 	require.Equal(t, 200, samples[0].TTFTMs)
 }
 
-func TestOpenAITextGuardCache_PeersAndState(t *testing.T) {
+func TestOpenAITextGuardCache_State(t *testing.T) {
 	store := newOpenAITextGuardTestCache(t)
 	ctx := context.Background()
-
-	require.NoError(t, store.RegisterOpenAITextGuardPeer(ctx, "gpt-6.3-astra", 1102, 900))
-	require.NoError(t, store.RegisterOpenAITextGuardPeer(ctx, "gpt-6.3-astra", 1098, 900))
-	require.NoError(t, store.RegisterOpenAITextGuardPeer(ctx, "gpt-6.2-sol", 1045, 900))
-
-	peers, err := store.ListOpenAITextGuardPeers(ctx, "gpt-6.3-astra", 10)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []int64{1102, 1098}, peers)
 
 	_, found, err := store.GetOpenAITextGuardState(ctx, 1102, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.False(t, found)
 
-	state := service.OpenAITextGuardState{GuardMode: "live", Trips: 2, LastTripMs: 10, CooldownUntilMs: 20, HalfOpenUntilMs: 30, IgnoreBeforeMs: 5}
+	state := service.OpenAITextGuardState{GuardMode: "live", Trips: 2, LastTripMs: 10, CooldownUntilMs: 20, IgnoreBeforeMs: 5}
 	require.NoError(t, store.SetOpenAITextGuardState(ctx, 1102, "gpt-6.3-astra", state, 600))
 
 	loaded, found, err := store.GetOpenAITextGuardState(ctx, 1102, "gpt-6.3-astra")
@@ -169,7 +161,6 @@ func TestOpenAITextGuardCache_ClearAccountRemovesAllState(t *testing.T) {
 	now := time.Now().UnixMilli()
 
 	require.NoError(t, store.RecordOpenAITextGuardSample(ctx, 1102, "gpt-6.3-astra", service.OpenAITextGuardSample{EventMs: now, TTFTMs: 50_000}, 600, 16, 900))
-	require.NoError(t, store.RegisterOpenAITextGuardPeer(ctx, "gpt-6.3-astra", 1102, 900))
 	require.NoError(t, store.RegisterOpenAITextGuardAccountModel(ctx, 1102, "gpt-6.3-astra", 900))
 	require.NoError(t, store.SetOpenAITextGuardState(ctx, 1102, "gpt-6.3-astra", service.OpenAITextGuardState{GuardMode: "live", Trips: 1}, 900))
 	_, err := store.TrySetOpenAITextGuardTripped(ctx, 1102, "gpt-6.3-astra", now+900_000, 900)
@@ -189,9 +180,6 @@ func TestOpenAITextGuardCache_ClearAccountRemovesAllState(t *testing.T) {
 	_, found, err := store.GetOpenAITextGuardState(ctx, 1102, "gpt-6.3-astra")
 	require.NoError(t, err)
 	require.False(t, found)
-	peers, err := store.ListOpenAITextGuardPeers(ctx, "gpt-6.3-astra", 10)
-	require.NoError(t, err)
-	require.Empty(t, peers)
 	tokens, err = store.ListOpenAITextGuardAccountModels(ctx, 1102)
 	require.NoError(t, err)
 	require.Empty(t, tokens)

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// OpenAI 文本模型限流守卫（v1：账号级暂停 + 真实流量金丝雀恢复）。
+// OpenAI 文本模型限流守卫（v2：首字延迟计数触发 + 账号级暂停 + 真实流量恢复）。
 //
 // 目标：只针对 platform=openai 账户的文本模型，在「上游 429」或「首字延迟持续异常」时
 // 临时停掉该 (账号, 模型) 的调度，请求自动转到同组其他正常账号；冷却到期自动恢复，
@@ -24,8 +24,12 @@ import (
 //   - 配置与运行状态全部放 Redis，带内置默认值；Redis 故障 / 配置缺失 / 坏 JSON 一律
 //     fail-open（不做任何状态变更）。默认 enabled=false、dry_run=true。
 //   - 判定只看首字延迟（first_token_ms）与失败/超时；输出 token 速度不作为判据。
-//   - 冷却默认 15 分钟并指数退避（15→30→60）；冷却结束后进入「半开」观察期，用真实
-//     流量、更敏感的阈值判断是否再次暂停。
+//   - v2 触发：最近 lookback 窗口内，达到以下任一即暂停（不再用旧的 peer 相对判据/连续判据）：
+//       1) 首字 ≥20s 的样本累计达到 10 次；
+//       2) 首字 ≥30s（或失败/超时）的样本累计达到 3 次。
+//     冷启动样本（无缓存且大上下文）只在首字 ≥30s 时计入，避免恢复后第一跳误判。
+//   - 冷却默认 15 分钟并指数退避（15→30→60），可用 cooldown_minutes 配置为 5 分钟；
+//     冷却到期后真实流量直接按同一规则重新评估（新样本不会看到冷却前旧样本）。
 //   - 恢复后不迁回已绑定其他账号的热会话（既有粘性会话语义），因此不会二次破坏
 //     用户在上游的缓存；新会话按账号 priority 自然优先回低价账号。
 //
@@ -43,13 +47,8 @@ const (
 	openAITextGuardDBTimeout     = 3 * time.Second
 
 	openAITextGuardSampleTTLSeconds       = 900
-	openAITextGuardPeerTTLSeconds         = 900
 	openAITextGuardStateTTLSeconds        = 86400
 	openAITextGuardAccountModelsTTLSecond = 86400
-
-	openAITextGuardPhaseCooling  = "cooling"
-	openAITextGuardPhaseHalfOpen = "half_open"
-	openAITextGuardPhaseHealthy  = "healthy"
 
 	openAITextGuardModeDryRun = "dry_run"
 	openAITextGuardModeLive   = "live"
@@ -71,18 +70,7 @@ type OpenAITextGuardState struct {
 	Trips           int    `json:"trips"`
 	LastTripMs      int64  `json:"last_trip_ms"`
 	CooldownUntilMs int64  `json:"cooldown_until_ms"`
-	HalfOpenUntilMs int64  `json:"half_open_until_ms"`
 	IgnoreBeforeMs  int64  `json:"ignore_before_ms"`
-}
-
-func (s OpenAITextGuardState) phase(nowMs int64) string {
-	if nowMs < s.CooldownUntilMs {
-		return openAITextGuardPhaseCooling
-	}
-	if nowMs < s.HalfOpenUntilMs {
-		return openAITextGuardPhaseHalfOpen
-	}
-	return openAITextGuardPhaseHealthy
 }
 
 // EncodeOpenAITextGuardState / DecodeOpenAITextGuardState 供 Redis 载体序列化状态。
@@ -111,8 +99,6 @@ type OpenAITextRateLimitGuardCache interface {
 	GetOpenAITextGuardConfig(ctx context.Context) (string, error)
 	RecordOpenAITextGuardSample(ctx context.Context, accountID int64, modelKey string, sample OpenAITextGuardSample, lookbackSeconds, maxSamples, ttlSeconds int) error
 	ListOpenAITextGuardSamples(ctx context.Context, accountID int64, modelKey string, sinceMs int64, limit int) ([]OpenAITextGuardSample, error)
-	RegisterOpenAITextGuardPeer(ctx context.Context, modelKey string, accountID int64, ttlSeconds int) error
-	ListOpenAITextGuardPeers(ctx context.Context, modelKey string, limit int) ([]int64, error)
 	GetOpenAITextGuardState(ctx context.Context, accountID int64, modelKey string) (OpenAITextGuardState, bool, error)
 	SetOpenAITextGuardState(ctx context.Context, accountID int64, modelKey string, state OpenAITextGuardState, ttlSeconds int) error
 	TrySetOpenAITextGuardTripped(ctx context.Context, accountID int64, modelKey string, untilMs int64, ttlSeconds int) (bool, error)
@@ -138,17 +124,11 @@ type openAIModelRateLimitIfLaterWriter interface {
 
 type openAITextGuardFastSettings struct {
 	Enabled         bool
-	WindowSamples   int
 	Lookback        time.Duration
-	MinSlowSamples  int
-	ConsecutiveSlow int
-	TTFT            time.Duration
-	PeerMultiplier  float64
-	PeerMinSamples  int
-	PeerMinAccounts int
-	PeerMaxAccounts int
-	PeerSampleLimit int
-	ConsecutiveTTFT time.Duration
+	TTFT20          time.Duration
+	TTFT20Count     int
+	TTFT30          time.Duration
+	TTFT30Count     int
 	ColdInputTokens int
 	ColdTTFT        time.Duration
 	MaxSamples      int
@@ -172,11 +152,6 @@ type openAITextRateLimitGuardSettings struct {
 	BackoffEnabled              bool
 	BackoffFactor               float64
 	BackoffReset                time.Duration
-	HalfOpenEnabled             bool
-	HalfOpenMinutes             time.Duration
-	HalfOpenWindow              int
-	HalfOpenMinSlow             int
-	HalfOpenConsec              int
 	MaxConcurrentCooledPerModel int
 }
 
@@ -201,34 +176,23 @@ func defaultOpenAITextRateLimitGuardSettings() openAITextRateLimitGuardSettings 
 		DenyMode:     "merge",
 		Fast: openAITextGuardFastSettings{
 			Enabled:         true,
-			WindowSamples:   5,
 			Lookback:        10 * time.Minute,
-			MinSlowSamples:  3,
-			ConsecutiveSlow: 3,
-			TTFT:            10 * time.Second,
-			PeerMultiplier:  3.0,
-			PeerMinSamples:  3,
-			PeerMinAccounts: 1,
-			PeerMaxAccounts: 32,
-			PeerSampleLimit: 8,
-			ConsecutiveTTFT: 30 * time.Second,
+			TTFT20:          20 * time.Second,
+			TTFT20Count:     10,
+			TTFT30:          30 * time.Second,
+			TTFT30Count:     3,
 			ColdInputTokens: 50000,
 			ColdTTFT:        30 * time.Second,
-			MaxSamples:      16,
+			MaxSamples:      32,
 		},
 		HTTP429Enabled:              true,
 		HTTP429Cooldown:             120 * time.Second,
 		Cooldown:                    15 * time.Minute,
-		MinCooldown:                 10 * time.Minute,
+		MinCooldown:                 5 * time.Minute,
 		MaxCooldown:                 60 * time.Minute,
 		BackoffEnabled:              true,
 		BackoffFactor:               2.0,
 		BackoffReset:                30 * time.Minute,
-		HalfOpenEnabled:             true,
-		HalfOpenMinutes:             5 * time.Minute,
-		HalfOpenWindow:              3,
-		HalfOpenMinSlow:             2,
-		HalfOpenConsec:              2,
 		MaxConcurrentCooledPerModel: 2,
 	}
 }
@@ -241,21 +205,15 @@ type openAITextGuardRawModels struct {
 }
 
 type openAITextGuardRawFast struct {
-	Enabled           *bool    `json:"enabled"`
-	WindowSamples     *int     `json:"window_samples"`
-	LookbackSeconds   *int     `json:"lookback_seconds"`
-	MinSlowSamples    *int     `json:"min_slow_samples"`
-	ConsecutiveSlow   *int     `json:"consecutive_slow"`
-	TTFTMs            *int     `json:"ttft_ms"`
-	PeerMultiplier    *float64 `json:"peer_multiplier"`
-	PeerMinSamples    *int     `json:"peer_min_samples"`
-	PeerMinAccounts   *int     `json:"peer_min_accounts"`
-	PeerMaxAccounts   *int     `json:"peer_max_accounts"`
-	PeerSampleLimit   *int     `json:"peer_sample_limit"`
-	ConsecutiveTTFTMs *int     `json:"consecutive_ttft_ms"`
-	ColdInputTokens   *int     `json:"cold_input_tokens"`
-	ColdTTFTMs        *int     `json:"cold_ttft_ms"`
-	MaxSamples        *int     `json:"max_samples"`
+	Enabled         *bool `json:"enabled"`
+	LookbackSeconds *int  `json:"lookback_seconds"`
+	TTFT20Ms        *int  `json:"ttft20_ms"`
+	TTFT20Count     *int  `json:"ttft20_count"`
+	TTFT30Ms        *int  `json:"ttft30_ms"`
+	TTFT30Count     *int  `json:"ttft30_count"`
+	ColdInputTokens *int  `json:"cold_input_tokens"`
+	ColdTTFTMs      *int  `json:"cold_ttft_ms"`
+	MaxSamples      *int  `json:"max_samples"`
 }
 
 type openAITextGuardRawHTTP429 struct {
@@ -269,28 +227,19 @@ type openAITextGuardRawBackoff struct {
 	ResetAfterMinutes *int     `json:"reset_after_minutes"`
 }
 
-type openAITextGuardRawHalfOpen struct {
-	Enabled         *bool `json:"enabled"`
-	Minutes         *int  `json:"minutes"`
-	WindowSamples   *int  `json:"window_samples"`
-	MinSlowSamples  *int  `json:"min_slow_samples"`
-	ConsecutiveSlow *int  `json:"consecutive_slow"`
-}
-
 type openAITextGuardRawSettings struct {
-	Enabled                     *bool                       `json:"enabled"`
-	DryRun                      *bool                       `json:"dry_run"`
-	AccountAllowlist            []int64                     `json:"account_allowlist"`
-	AccountDenylist             []int64                     `json:"account_denylist"`
-	Models                      *openAITextGuardRawModels   `json:"models"`
-	Fast                        *openAITextGuardRawFast     `json:"fast"`
-	HTTP429                     *openAITextGuardRawHTTP429  `json:"http429"`
-	CooldownMinutes             *int                        `json:"cooldown_minutes"`
-	MinCooldownMinutes          *int                        `json:"min_cooldown_minutes"`
-	MaxCooldownMinutes          *int                        `json:"max_cooldown_minutes"`
-	Backoff                     *openAITextGuardRawBackoff  `json:"backoff"`
-	HalfOpen                    *openAITextGuardRawHalfOpen `json:"half_open"`
-	MaxConcurrentCooledPerModel *int                        `json:"max_concurrent_cooled_per_model"`
+	Enabled                     *bool                      `json:"enabled"`
+	DryRun                      *bool                      `json:"dry_run"`
+	AccountAllowlist            []int64                    `json:"account_allowlist"`
+	AccountDenylist             []int64                    `json:"account_denylist"`
+	Models                      *openAITextGuardRawModels  `json:"models"`
+	Fast                        *openAITextGuardRawFast    `json:"fast"`
+	HTTP429                     *openAITextGuardRawHTTP429 `json:"http429"`
+	CooldownMinutes             *int                       `json:"cooldown_minutes"`
+	MinCooldownMinutes          *int                       `json:"min_cooldown_minutes"`
+	MaxCooldownMinutes          *int                       `json:"max_cooldown_minutes"`
+	Backoff                     *openAITextGuardRawBackoff `json:"backoff"`
+	MaxConcurrentCooledPerModel *int                       `json:"max_concurrent_cooled_per_model"`
 }
 
 func openAITextGuardClampInt(value, minValue, maxValue int) int {
@@ -391,20 +340,20 @@ func parseOpenAITextRateLimitGuardSettings(raw string) (openAITextRateLimitGuard
 
 	if fast := parsed.Fast; fast != nil {
 		cfg.Fast.Enabled = openAITextGuardBoolOr(fast.Enabled, cfg.Fast.Enabled)
-		cfg.Fast.WindowSamples = openAITextGuardIntOr(fast.WindowSamples, cfg.Fast.WindowSamples, 1, 64)
 		cfg.Fast.Lookback = time.Duration(openAITextGuardIntOr(fast.LookbackSeconds, int(cfg.Fast.Lookback.Seconds()), 60, 3600)) * time.Second
-		cfg.Fast.MinSlowSamples = openAITextGuardIntOr(fast.MinSlowSamples, cfg.Fast.MinSlowSamples, 1, cfg.Fast.WindowSamples)
-		cfg.Fast.ConsecutiveSlow = openAITextGuardIntOr(fast.ConsecutiveSlow, cfg.Fast.ConsecutiveSlow, 0, 16)
-		cfg.Fast.TTFT = time.Duration(openAITextGuardIntOr(fast.TTFTMs, int(cfg.Fast.TTFT.Milliseconds()), 1000, 600000)) * time.Millisecond
-		cfg.Fast.PeerMultiplier = openAITextGuardFloatOr(fast.PeerMultiplier, cfg.Fast.PeerMultiplier, 1, 100)
-		cfg.Fast.PeerMinSamples = openAITextGuardIntOr(fast.PeerMinSamples, cfg.Fast.PeerMinSamples, 1, 64)
-		cfg.Fast.PeerMinAccounts = openAITextGuardIntOr(fast.PeerMinAccounts, cfg.Fast.PeerMinAccounts, 0, 64)
-		cfg.Fast.PeerMaxAccounts = openAITextGuardIntOr(fast.PeerMaxAccounts, cfg.Fast.PeerMaxAccounts, 1, 256)
-		cfg.Fast.PeerSampleLimit = openAITextGuardIntOr(fast.PeerSampleLimit, cfg.Fast.PeerSampleLimit, 1, 64)
-		cfg.Fast.ConsecutiveTTFT = time.Duration(openAITextGuardIntOr(fast.ConsecutiveTTFTMs, int(cfg.Fast.ConsecutiveTTFT.Milliseconds()), 1000, 600000)) * time.Millisecond
+		cfg.Fast.TTFT20 = time.Duration(openAITextGuardIntOr(fast.TTFT20Ms, int(cfg.Fast.TTFT20.Milliseconds()), 1000, 600000)) * time.Millisecond
+		cfg.Fast.TTFT20Count = openAITextGuardIntOr(fast.TTFT20Count, cfg.Fast.TTFT20Count, 1, 256)
+		cfg.Fast.TTFT30 = time.Duration(openAITextGuardIntOr(fast.TTFT30Ms, int(cfg.Fast.TTFT30.Milliseconds()), 1000, 600000)) * time.Millisecond
+		cfg.Fast.TTFT30Count = openAITextGuardIntOr(fast.TTFT30Count, cfg.Fast.TTFT30Count, 1, 256)
+		if cfg.Fast.TTFT30 < cfg.Fast.TTFT20 {
+			cfg.Fast.TTFT30 = cfg.Fast.TTFT20
+		}
 		cfg.Fast.ColdInputTokens = openAITextGuardIntOr(fast.ColdInputTokens, cfg.Fast.ColdInputTokens, 0, 10000000)
 		cfg.Fast.ColdTTFT = time.Duration(openAITextGuardIntOr(fast.ColdTTFTMs, int(cfg.Fast.ColdTTFT.Milliseconds()), 0, 600000)) * time.Millisecond
-		cfg.Fast.MaxSamples = openAITextGuardIntOr(fast.MaxSamples, cfg.Fast.MaxSamples, 8, 128)
+		cfg.Fast.MaxSamples = openAITextGuardIntOr(fast.MaxSamples, cfg.Fast.MaxSamples, 8, 256)
+		if need := max(cfg.Fast.TTFT20Count, cfg.Fast.TTFT30Count); cfg.Fast.MaxSamples < need {
+			cfg.Fast.MaxSamples = need
+		}
 	}
 
 	if http429 := parsed.HTTP429; http429 != nil {
@@ -429,14 +378,6 @@ func parseOpenAITextRateLimitGuardSettings(raw string) (openAITextRateLimitGuard
 		cfg.BackoffEnabled = openAITextGuardBoolOr(backoff.Enabled, cfg.BackoffEnabled)
 		cfg.BackoffFactor = openAITextGuardFloatOr(backoff.Factor, cfg.BackoffFactor, 1, 10)
 		cfg.BackoffReset = time.Duration(openAITextGuardIntOr(backoff.ResetAfterMinutes, int(cfg.BackoffReset.Minutes()), 1, 1440)) * time.Minute
-	}
-
-	if halfOpen := parsed.HalfOpen; halfOpen != nil {
-		cfg.HalfOpenEnabled = openAITextGuardBoolOr(halfOpen.Enabled, cfg.HalfOpenEnabled)
-		cfg.HalfOpenMinutes = time.Duration(openAITextGuardIntOr(halfOpen.Minutes, int(cfg.HalfOpenMinutes.Minutes()), 0, 60)) * time.Minute
-		cfg.HalfOpenWindow = openAITextGuardIntOr(halfOpen.WindowSamples, cfg.HalfOpenWindow, 1, 64)
-		cfg.HalfOpenMinSlow = openAITextGuardIntOr(halfOpen.MinSlowSamples, cfg.HalfOpenMinSlow, 1, cfg.HalfOpenWindow)
-		cfg.HalfOpenConsec = openAITextGuardIntOr(halfOpen.ConsecutiveSlow, cfg.HalfOpenConsec, 0, 16)
 	}
 
 	cfg.MaxConcurrentCooledPerModel = openAITextGuardIntOr(parsed.MaxConcurrentCooledPerModel, cfg.MaxConcurrentCooledPerModel, 1, 64)
@@ -485,8 +426,8 @@ func openAITextGuardAccountDenied(cfg openAITextRateLimitGuardSettings, accountI
 }
 
 // openAITextGuardAccountAllowed：是否对该账号做判定/暂停。
-// allowlist 只门控「判定与暂停」，不门控「记录样本」——灰度时仍需要白名单外账号的
-// 样本作为 peer 基线，否则相对判据永远无法触发。
+// allowlist 只门控「判定与暂停」，不门控「记录样本」（样本用于近期观测，开销很小；
+// 白名单外账号不会触发暂停）。
 func openAITextGuardAccountAllowed(cfg openAITextRateLimitGuardSettings, accountID int64) bool {
 	if openAITextGuardAccountDenied(cfg, accountID) {
 		return false
@@ -509,91 +450,38 @@ func openAITextGuardMode(cfg openAITextRateLimitGuardSettings) string {
 	return openAITextGuardModeLive
 }
 
-func openAITextGuardMedian(values []int) int {
-	if len(values) == 0 {
-		return 0
+type openAITextGuardTriggerParams struct {
+	TTFT20Ms    int
+	TTFT20Count int
+	TTFT30Ms    int
+	TTFT30Count int
+	ColdTTFTMs  int
+}
+
+func openAITextGuardTriggerParamsFor(cfg openAITextRateLimitGuardSettings) openAITextGuardTriggerParams {
+	return openAITextGuardTriggerParams{
+		TTFT20Ms:    int(cfg.Fast.TTFT20.Milliseconds()),
+		TTFT20Count: cfg.Fast.TTFT20Count,
+		TTFT30Ms:    int(cfg.Fast.TTFT30.Milliseconds()),
+		TTFT30Count: cfg.Fast.TTFT30Count,
+		ColdTTFTMs:  int(cfg.Fast.ColdTTFT.Milliseconds()),
 	}
-	sorted := append([]int(nil), values...)
-	for i := 1; i < len(sorted); i++ {
-		for j := i; j > 0 && sorted[j] < sorted[j-1]; j-- {
-			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
+}
+
+// openAITextGuardSampleCounts 返回一条样本是否计入 20s/30s 阈值。
+//   - 失败/超时样本一律计入 20s 与 30s 计数；
+//   - 冷启动样本（无缓存且大上下文）只有在首字 ≥ cold_ttft_ms 时才计入，避免恢复后第一跳误判；
+//   - 普通样本按实际首字延迟与阈值的 ≥ 比较计入。
+func openAITextGuardSampleCounts(sample OpenAITextGuardSample, params openAITextGuardTriggerParams) (count20 bool, count30 bool) {
+	if sample.Bad {
+		return true, true
+	}
+	if sample.Cold {
+		if params.ColdTTFTMs <= 0 || sample.TTFTMs < params.ColdTTFTMs {
+			return false, false
 		}
 	}
-	mid := len(sorted) / 2
-	if len(sorted)%2 == 1 {
-		return sorted[mid]
-	}
-	return (sorted[mid-1] + sorted[mid]) / 2
-}
-
-type openAITextGuardTriggerParams struct {
-	WindowSamples     int
-	MinSlowSamples    int
-	ConsecutiveSlow   int
-	TTFTMs            int
-	ConsecutiveTTFTMs int
-	ColdTTFTMs        int
-	PeerMultiplier    float64
-	PeerMinAccounts   int
-}
-
-func openAITextGuardTriggerParamsFor(cfg openAITextRateLimitGuardSettings, halfOpen bool) openAITextGuardTriggerParams {
-	params := openAITextGuardTriggerParams{
-		WindowSamples:     cfg.Fast.WindowSamples,
-		MinSlowSamples:    cfg.Fast.MinSlowSamples,
-		ConsecutiveSlow:   cfg.Fast.ConsecutiveSlow,
-		TTFTMs:            int(cfg.Fast.TTFT.Milliseconds()),
-		ConsecutiveTTFTMs: int(cfg.Fast.ConsecutiveTTFT.Milliseconds()),
-		ColdTTFTMs:        int(cfg.Fast.ColdTTFT.Milliseconds()),
-		PeerMultiplier:    cfg.Fast.PeerMultiplier,
-		PeerMinAccounts:   cfg.Fast.PeerMinAccounts,
-	}
-	if halfOpen && cfg.HalfOpenEnabled {
-		params.WindowSamples = cfg.HalfOpenWindow
-		params.MinSlowSamples = cfg.HalfOpenMinSlow
-		params.ConsecutiveSlow = cfg.HalfOpenConsec
-	}
-	if params.MinSlowSamples > params.WindowSamples {
-		params.MinSlowSamples = params.WindowSamples
-	}
-	return params
-}
-
-// openAITextGuardSampleIsHardSlow：失败样本，或首字达到绝对阈值（不需要 peer）。
-func openAITextGuardSampleIsHardSlow(sample OpenAITextGuardSample, params openAITextGuardTriggerParams) bool {
-	return sample.Bad || sample.TTFTMs >= params.ConsecutiveTTFTMs
-}
-
-// openAITextGuardSampleIsCandidate：可能慢的样本（未做 peer 比较），用于避免无谓的 peer 读取。
-func openAITextGuardSampleIsCandidate(sample OpenAITextGuardSample, params openAITextGuardTriggerParams) bool {
-	if sample.Bad {
-		return true
-	}
-	if sample.Cold {
-		return params.ColdTTFTMs > 0 && sample.TTFTMs >= params.ColdTTFTMs
-	}
-	return sample.TTFTMs >= params.TTFTMs
-}
-
-// openAITextGuardSampleIsSlow：最终慢判定。
-//   - 失败/超时样本一律算慢；
-//   - 冷启动样本（无缓存且输入大）只用放宽后的绝对阈值，避免恢复后第一跳被误判；
-//   - 普通样本要求首字 ≥ ttft 且 ≥ peer_multiplier × 同模型其他账号中位数；
-//     peer 数据不足时 fail-open（不算慢）。
-func openAITextGuardSampleIsSlow(sample OpenAITextGuardSample, peerMedianMs int, params openAITextGuardTriggerParams) bool {
-	if sample.Bad {
-		return true
-	}
-	if sample.Cold {
-		return params.ColdTTFTMs > 0 && sample.TTFTMs >= params.ColdTTFTMs
-	}
-	if sample.TTFTMs < params.TTFTMs {
-		return false
-	}
-	if peerMedianMs <= 0 {
-		return false
-	}
-	return float64(sample.TTFTMs) >= params.PeerMultiplier*float64(peerMedianMs)
+	return sample.TTFTMs >= params.TTFT20Ms, sample.TTFTMs >= params.TTFT30Ms
 }
 
 type openAITextGuardTriggerDecision struct {
@@ -601,81 +489,42 @@ type openAITextGuardTriggerDecision struct {
 	Reason       string
 	SlowSamples  int
 	TotalSamples int
-	PeerMedianMs int
+	Slow20       int
+	Slow30       int
 }
 
-// evaluateOpenAITextGuardTrigger 是触发判定的纯函数核心（在线与离线回放共用）。
-// own 必须按 EventMs 升序，且已过滤掉 lookback 之外与 ignore_before 之前的样本；
-// peerMedians 是各 peer 账号（各自样本数达标）首字延迟中位数。
-func evaluateOpenAITextGuardTrigger(own []OpenAITextGuardSample, peerMedians []int, params openAITextGuardTriggerParams) openAITextGuardTriggerDecision {
-	decision := openAITextGuardTriggerDecision{}
-	if len(peerMedians) >= params.PeerMinAccounts && len(peerMedians) > 0 {
-		decision.PeerMedianMs = openAITextGuardMedian(peerMedians)
-	}
-
-	if params.ConsecutiveSlow > 0 && len(own) >= params.ConsecutiveSlow {
-		tail := own[len(own)-params.ConsecutiveSlow:]
-		allSlow := true
-		for _, sample := range tail {
-			if !openAITextGuardSampleIsHardSlow(sample, params) {
-				allSlow = false
-				break
-			}
+// evaluateOpenAITextGuardTrigger 是 v2 触发判定的纯函数核心（在线与离线回放共用）。
+// own 必须按 EventMs 升序，且已过滤掉 lookback 之外与 ignore_before 之前的样本。
+//
+// 规则（两者任一命中；30s 规则优先判定，因为更严重）：
+//   - 30s 规则：首字 ≥ ttft30_ms（或失败/超时）的样本计数 ≥ ttft30_count（默认 3）；
+//   - 20s 规则：首字 ≥ ttft20_ms 的样本计数 ≥ ttft20_count（默认 10）。
+//
+// 计数基于传入的 own（已按 lookback 截断的近期样本）；不再使用 peer 相对比较。
+func evaluateOpenAITextGuardTrigger(own []OpenAITextGuardSample, params openAITextGuardTriggerParams) openAITextGuardTriggerDecision {
+	decision := openAITextGuardTriggerDecision{TotalSamples: len(own)}
+	for _, sample := range own {
+		count20, count30 := openAITextGuardSampleCounts(sample, params)
+		if count20 {
+			decision.Slow20++
 		}
-		if allSlow {
-			decision.Trip = true
-			decision.Reason = "consecutive_slow"
-			decision.SlowSamples = len(tail)
-			decision.TotalSamples = len(tail)
-			return decision
+		if count30 {
+			decision.Slow30++
 		}
 	}
-
-	if params.WindowSamples > 0 && len(own) >= params.WindowSamples {
-		tail := own[len(own)-params.WindowSamples:]
-		slow := 0
-		for _, sample := range tail {
-			if openAITextGuardSampleIsSlow(sample, decision.PeerMedianMs, params) {
-				slow++
-			}
-		}
-		decision.SlowSamples = slow
-		decision.TotalSamples = len(tail)
-		if slow >= params.MinSlowSamples {
-			decision.Trip = true
-			decision.Reason = "recent_slow_ratio"
-		}
+	if params.TTFT30Count > 0 && decision.Slow30 >= params.TTFT30Count {
+		decision.Trip = true
+		decision.Reason = "ttft30_count"
+		decision.SlowSamples = decision.Slow30
+		return decision
+	}
+	if params.TTFT20Count > 0 && decision.Slow20 >= params.TTFT20Count {
+		decision.Trip = true
+		decision.Reason = "ttft20_count"
+		decision.SlowSamples = decision.Slow20
+		return decision
 	}
 	return decision
-}
-
-func openAITextGuardHasCandidate(own []OpenAITextGuardSample, params openAITextGuardTriggerParams) bool {
-	if params.ConsecutiveSlow > 0 && len(own) >= params.ConsecutiveSlow {
-		tail := own[len(own)-params.ConsecutiveSlow:]
-		allSlow := true
-		for _, sample := range tail {
-			if !openAITextGuardSampleIsHardSlow(sample, params) {
-				allSlow = false
-				break
-			}
-		}
-		if allSlow {
-			return true
-		}
-	}
-	if params.WindowSamples > 0 && len(own) >= params.WindowSamples {
-		tail := own[len(own)-params.WindowSamples:]
-		candidates := 0
-		for _, sample := range tail {
-			if openAITextGuardSampleIsCandidate(sample, params) {
-				candidates++
-			}
-		}
-		if candidates >= params.MinSlowSamples {
-			return true
-		}
-	}
-	return false
 }
 
 // openAITextGuardCooldownFor 计算第 trips 次暂停的冷却时长（指数退避 + 夹取）。
@@ -694,13 +543,10 @@ func openAITextGuardCooldownFor(cfg openAITextRateLimitGuardSettings, trips int)
 }
 
 // openAITextGuardNextTrips 返回本次暂停应记的 trips 计数（含退避重置）。
-// 只有当账号从上一次冷却/半开结束后已连续健康满 BackoffReset 时才清零，
-// 避免「冷却 + 半开」本身耗掉重置窗口而让退避失效（否则会在事故窗口内反复抖动）。
+// 只有当账号从上一次冷却结束后已连续健康满 BackoffReset 时才清零，
+// 避免冷却期本身耗掉重置窗口而让退避失效（否则会在事故窗口内反复抖动）。
 func openAITextGuardNextTrips(state OpenAITextGuardState, nowMs int64, cfg openAITextRateLimitGuardSettings) int {
 	recoveredAt := state.CooldownUntilMs
-	if state.HalfOpenUntilMs > recoveredAt {
-		recoveredAt = state.HalfOpenUntilMs
-	}
 	if recoveredAt > 0 {
 		if nowMs-recoveredAt >= cfg.BackoffReset.Milliseconds() {
 			return 1
@@ -837,15 +683,28 @@ func (rt *openAITextGuardRuntime) run() {
 	}
 }
 
-// loadState 读取状态；reset=true 表示调用方应写回返回的状态并跳过本轮评估
-// （新 pair 的首条样本，或 dry_run↔live 切换后需要忽略此前样本）。
+// loadState 读取/初始化状态。
+//   - 新 pair：写入初始 state（guard_mode=当前模式），并继续用当前样本评估（首条样本不丢）；
+//   - dry_run↔live 切换：重置 state、IgnoreBeforeMs=now，并让调用方跳过本轮评估；
+//   - 其余：原样返回。
 func (rt *openAITextGuardRuntime) loadState(ctx context.Context, cache OpenAITextRateLimitGuardCache, accountID int64, model, mode string, nowMs int64) (OpenAITextGuardState, bool, error) {
 	state, found, err := cache.GetOpenAITextGuardState(ctx, accountID, model)
 	if err != nil {
 		return OpenAITextGuardState{}, false, err
 	}
-	if !found || state.GuardMode != mode {
-		return OpenAITextGuardState{GuardMode: mode, IgnoreBeforeMs: nowMs}, true, nil
+	if !found {
+		state = OpenAITextGuardState{GuardMode: mode}
+		if err := cache.SetOpenAITextGuardState(ctx, accountID, model, state, openAITextGuardStateTTLSeconds); err != nil {
+			return OpenAITextGuardState{}, false, err
+		}
+		return state, false, nil
+	}
+	if state.GuardMode != mode {
+		state = OpenAITextGuardState{GuardMode: mode, IgnoreBeforeMs: nowMs}
+		if err := cache.SetOpenAITextGuardState(ctx, accountID, model, state, openAITextGuardStateTTLSeconds); err != nil {
+			return OpenAITextGuardState{}, false, err
+		}
+		return state, true, nil
 	}
 	return state, false, nil
 }
@@ -900,58 +759,38 @@ func (rt *openAITextGuardRuntime) process(event openAITextGuardEvent) {
 		rt.logCacheError("record_sample", err)
 		return
 	}
-	if err := cache.RegisterOpenAITextGuardPeer(ctx, event.model, event.accountID, openAITextGuardPeerTTLSeconds); err != nil {
-		rt.logCacheError("register_peer", err)
-	}
 	if err := cache.RegisterOpenAITextGuardAccountModel(ctx, event.accountID, event.model, openAITextGuardAccountModelsTTLSecond); err != nil {
 		rt.logCacheError("register_account_model", err)
 	}
 
 	if !openAITextGuardAccountAllowed(cfg, event.accountID) {
-		// 样本已记录（供 peer 基线使用），但白名单外的账号不做判定。
+		// 样本已记录，但白名单外的账号不做判定。
 		return
 	}
 
-	state, reset, err := rt.loadState(ctx, cache, event.accountID, event.model, openAITextGuardMode(cfg), nowMs)
+	state, skip, err := rt.loadState(ctx, cache, event.accountID, event.model, openAITextGuardMode(cfg), nowMs)
 	if err != nil {
-		rt.logCacheError("get_state", err)
+		rt.logCacheError("state", err)
 		return
 	}
-	if reset {
-		if err := cache.SetOpenAITextGuardState(ctx, event.accountID, event.model, state, openAITextGuardStateTTLSeconds); err != nil {
-			rt.logCacheError("set_state", err)
-		}
+	if skip {
+		return
+	}
+	if nowMs < state.CooldownUntilMs {
 		return
 	}
 
-	phase := state.phase(nowMs)
-	if phase == openAITextGuardPhaseCooling {
-		return
-	}
-	params := openAITextGuardTriggerParamsFor(cfg, phase == openAITextGuardPhaseHalfOpen)
-
-	// peer 基线只看 lookback 窗口，不能受本 (账号, 模型) 的 ignore_before 影响，
-	// 否则状态初始化/刚暂停后会把 peer 的有效样本一并过滤掉，导致相对判据失效。
-	lookbackSinceMs := nowMs - cfg.Fast.Lookback.Milliseconds()
-	sinceMs := lookbackSinceMs
+	params := openAITextGuardTriggerParamsFor(cfg)
+	sinceMs := nowMs - cfg.Fast.Lookback.Milliseconds()
 	if state.IgnoreBeforeMs+1 > sinceMs {
 		sinceMs = state.IgnoreBeforeMs + 1
 	}
-	limit := params.WindowSamples
-	if params.ConsecutiveSlow > limit {
-		limit = params.ConsecutiveSlow
-	}
-	own, err := cache.ListOpenAITextGuardSamples(ctx, event.accountID, event.model, sinceMs, limit)
+	own, err := cache.ListOpenAITextGuardSamples(ctx, event.accountID, event.model, sinceMs, cfg.Fast.MaxSamples)
 	if err != nil {
 		rt.logCacheError("list_samples", err)
 		return
 	}
-	if !openAITextGuardHasCandidate(own, params) {
-		return
-	}
-
-	peerMedians := rt.peerMedians(ctx, cache, cfg, event.accountID, event.model, lookbackSinceMs)
-	decision := evaluateOpenAITextGuardTrigger(own, peerMedians, params)
+	decision := evaluateOpenAITextGuardTrigger(own, params)
 	if !decision.Trip {
 		return
 	}
@@ -960,11 +799,11 @@ func (rt *openAITextGuardRuntime) process(event openAITextGuardEvent) {
 		slog.Info("openai_text_guard_would_trip",
 			"account_id", event.accountID,
 			"model", event.model,
-			"phase", phase,
 			"reason", decision.Reason,
 			"slow_samples", decision.SlowSamples,
 			"total_samples", decision.TotalSamples,
-			"peer_p50_ms", decision.PeerMedianMs,
+			"slow20", decision.Slow20,
+			"slow30", decision.Slow30,
 			"dry_run", true,
 		)
 		return
@@ -972,47 +811,6 @@ func (rt *openAITextGuardRuntime) process(event openAITextGuardEvent) {
 
 	cooldown := openAITextGuardCooldownFor(cfg, openAITextGuardNextTrips(state, nowMs, cfg))
 	rt.trip(ctx, cache, event.rl, event.accountID, event.model, cfg, state, now, cooldown, "ttft", true, decision)
-}
-
-func (rt *openAITextGuardRuntime) peerMedians(ctx context.Context, cache OpenAITextRateLimitGuardCache, cfg openAITextRateLimitGuardSettings, accountID int64, model string, sinceMs int64) []int {
-	peers, err := cache.ListOpenAITextGuardPeers(ctx, model, cfg.Fast.PeerMaxAccounts+1)
-	if err != nil {
-		rt.logCacheError("list_peers", err)
-		return nil
-	}
-	medians := make([]int, 0, len(peers))
-	for _, peerID := range peers {
-		if peerID == accountID || peerID <= 0 {
-			continue
-		}
-		if len(medians) >= cfg.Fast.PeerMaxAccounts {
-			break
-		}
-		samples, listErr := cache.ListOpenAITextGuardSamples(ctx, peerID, model, sinceMs, cfg.Fast.PeerSampleLimit)
-		if listErr != nil {
-			rt.logCacheError("list_peer_samples", listErr)
-			continue
-		}
-		values := make([]int, 0, len(samples))
-		for _, sample := range samples {
-			if sample.Bad || sample.TTFTMs <= 0 {
-				continue
-			}
-			values = append(values, sample.TTFTMs)
-		}
-		if len(values) < cfg.Fast.PeerMinSamples {
-			continue
-		}
-		median := openAITextGuardMedian(values)
-		if median >= int(cfg.Fast.TTFT.Milliseconds()) {
-			// 自身已经慢的账号不参与基线：否则少数慢 peer 会把中位数抬高，
-			// 让真正变慢的账号「相对不够慢」而漏检；全部 peer 都慢时基线不可用，
-			// 相对判据 fail-open（仍保留连续慢的绝对判据）。
-			continue
-		}
-		medians = append(medians, median)
-	}
-	return medians
 }
 
 // trip 执行一次暂停：cooled 并发上限 → tripped 去重 → state 更新 → 原子写模型级冷却。
@@ -1074,10 +872,6 @@ func (rt *openAITextGuardRuntime) trip(
 	next.GuardMode = openAITextGuardMode(cfg)
 	next.LastTripMs = nowMs
 	next.CooldownUntilMs = untilMs
-	next.HalfOpenUntilMs = 0
-	if cfg.HalfOpenEnabled {
-		next.HalfOpenUntilMs = untilMs + cfg.HalfOpenMinutes.Milliseconds()
-	}
 	next.IgnoreBeforeMs = nowMs
 	if countTrip {
 		next.Trips = openAITextGuardNextTrips(state, nowMs, cfg)
@@ -1117,7 +911,8 @@ func (rt *openAITextGuardRuntime) trip(
 		"reason", decision.Reason,
 		"slow_samples", decision.SlowSamples,
 		"total_samples", decision.TotalSamples,
-		"peer_p50_ms", decision.PeerMedianMs,
+		"slow20", decision.Slow20,
+		"slow30", decision.Slow30,
 		"cooldown_minutes", cooldown.Minutes(),
 		"trips", next.Trips,
 		"until", until.UTC().Format(time.RFC3339),

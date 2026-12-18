@@ -1,8 +1,13 @@
-# OpenAI 文本模型限流守卫（v1）功能说明与上游合并冲突处理
+# OpenAI 文本模型限流守卫（v2）功能说明与上游合并冲突处理
 
 本文档记录 Sub2API 当前“OpenAI 文本模型限流守卫”二开功能涉及的文件、配置、运行逻辑、Redis 键、上线记录和多人/上游合并时的冲突处理方法。
 
-文档适用范围：2026-12-17 实现并上线的 v1（`100cfb5bf613`）。设计演进和红队评审原文在 `docs/changes/2026-12-16-openai-text-rate-limit-analysis/`（该目录被 `.gitignore` 的 `docs/*` 忽略，只保存在本机构建机）；本文档是可随仓库维护的说明。不要把本文档中的本地测试端口、临时环境变量或 Redis 密码当作生产配置。
+文档适用范围：2026-12-17 实现并上线的 v1（`100cfb5bf613`），以及 2026-12-18 收紧触发条件的 v2（当前代码）。v2 触发条件在 v1 基础上改为“20 秒计数 10 次 / 30 秒计数 3 次”的绝对计数规则，不再使用 peer 相对判据与半开敏感阈值。设计演进和红队评审原文在 `docs/changes/2026-12-16-openai-text-rate-limit-analysis/`（该目录被 `.gitignore` 的 `docs/*` 忽略，只保存在本机构建机）；本文档是可随仓库维护的说明。不要把本文档中的本地测试端口、临时环境变量或 Redis 密码当作生产配置。
+
+变更历史：
+
+- **2026-12-17 v1**：双信号触发（429 + 首字延迟，5 条中 3 条 ≥10s 且 ≥3×健康 peer / 连续 3 条 ≥30s），15 分钟冷却 + 退避，半开期敏感阈值。已上线五台业务服务器。
+- **2026-12-18 v2**：按用户要求收紧首字条件为：lookback 窗口内 **≥20s 计数 ≥10 次** 或 **≥30s（含失败/超时）计数 ≥3 次**立即暂停；移除 peer 相对比较、移除半开敏感阈值与半开配置；冷却最小值从 10 分钟降为 5 分钟（可配 5 或 15；退避默认保留）。当前代码已改并测试，**需重新构建镜像并更新服务器后才在线上生效**（线上仍是 v1 镜像）。
 
 ---
 
@@ -25,29 +30,28 @@ OpenAI 文本模型账号（例如 `1-ctoken-0.05-sos`）可能在上游没有�
 
 ### 1.3 触发条件
 
-每个 `(账号, 模型)` 维护最近样本（Redis ZSET，默认回看 10 分钟、最多 16 条）：
+每个 `(账号, 模型)` 维护最近样本（Redis ZSET，默认回看 **10 分钟**、最多 **32 条**）：
 
 - 样本来源：
   - 成功请求：`OpenAIGatewayService.RecordUsage` 里取 `result.FirstTokenMs`、input/cache_read/output token（每次成功请求 1 条）。
   - 失败/超时请求：`OpenAIGatewayService.ReportOpenAIAccountScheduleResult(success=false)` 里记一条 `bad` 样本。
-- 单条样本“慢”的判定：
-  - `bad` 失败/超时样本 → 算慢；
-  - 冷启动样本（`cache_read_tokens == 0` 且 `input_tokens ≥ 50000`，即换账号后的第一跳大上下文）→ 只有首字 ≥ **30s** 才算慢（避免恢复后第一跳被误判）；
-  - 普通样本 → 首字 ≥ **10s**，并且 ≥ **3× 同模型健康 peer 中位数**。
-  - “健康 peer” = 同模型其他账号中，最近样本里首字中位数 < 10s 的账号（每个 peer 至少 3 条成功样本才参与中位数；没有健康 peer 时相对判据 fail-open，不触发，除非满足下面的连续慢绝对判据）。
-- 触发（任一）：
-  - 最近 5 条样本里 ≥3 条慢；
-  - 连续 3 条样本首字 ≥30s 或失败（不需要 peer）；
-  - 上游 429：仅 API-key 且响应无任何重置信息（无 `x-codex-*` reset、body 无 `usage_limit_reached`/`resets_at` 等），冷却默认 120s，并把 `Retry-After` 纳入取最大值、上限 60 分钟。OAuth 不写；带重置信息的交给既有 `handle429` 账号级处理。
-- 恢复到“半开期”后阈值更敏感：最近 3 条里 ≥2 条慢，或连续 2 条首字 ≥30s/失败，会再次暂停。
+- 触发规则（v2，2026-12-18 收紧；满足任一即暂停）：
+  - **20 秒规则**：lookback 窗口内，首字延迟 ≥ **20s**（默认 `fast.ttft20_ms=20000`）的样本累计达到 **10 次**（`fast.ttft20_count=10`）→ 暂停，日志 `reason=ttft20_count`；
+  - **30 秒规则**：lookback 窗口内，首字延迟 ≥ **30s**（默认 `fast.ttft30_ms=30000`）或失败/超时的样本累计达到 **3 次**（`fast.ttft30_count=3`）→ 暂停，日志 `reason=ttft30_count`；
+  - 失败/超时样本同时计入 20s 与 30s 计数；
+  - **冷启动样本**（`cache_read_tokens == 0` 且 `input_tokens ≥ 50000`，即换账号后的第一跳大上下文）：只有首字 ≥ `fast.cold_ttft_ms`（默认 30s）时才计入；否则跳过，避免恢复后第一跳被误判；
+  - 计数是**绝对阈值**，不再与同模型其他账号做 peer 相对比较；v1 的“最近 5 条 ≥3 条慢（≥10s 且 ≥3×健康 peer）”、“连续 3 条 ≥30s”规则已废弃（旧配置字段被忽略，不影响解析）；
+  - 窗口由 `fast.lookback_seconds` 控制（默认 600 秒，允许 60–3600）；`fast.max_samples` 默认 32，若小于两个 count 阈值会自动提高到 `max(ttft20_count, ttft30_count)`。
+- 上游 429（独立通道，与 v1 相同）：仅 API-key 且响应无任何重置信息（无 `x-codex-*` reset、body 无 `usage_limit_reached`/`resets_at` 等），冷却默认 120s，并把 `Retry-After` 纳入取最大值、上限 60 分钟。OAuth 不写；带重置信息的交给既有 `handle429` 账号级处理。
+- 冷却到期后不再有单独的“半开敏感阈值”：真实流量直接按同一 v2 规则重新计数；trip 时写入 `ignore_before_ms` + lookback 过滤，冷却前旧样本不会参与新计数。
 
 ### 1.4 暂停与自动恢复
 
 - 暂停动作：`accountRepository.SetModelRateLimitIfLater` 原子写 `accounts.extra.model_rate_limits[<canonical 上游模型>]`，payload 与既有 `SetModelRateLimit` 相同（`rate_limited_at`、`rate_limit_reset_at`、`reason=openai_text_rate_limit_guard`），只有新到期时间更晚才更新（不会缩短 Spark/图片/model-not-found/临时规则等其他机制写入的更长冷却；相等也不更新以保留原 reason）。
-- 持续时间：默认 **15 分钟**；启用退避后连续 tripped 依次 **15 → 30 → 60 分钟**（60 封顶）。退避计数的清零条件是“冷却 + 半开都结束之后，连续健康满 30 分钟”，避免冷却和半开本身耗掉重置窗口。
-- 自动恢复：`IsSchedulableForModelWithContext` 读取到 `rate_limit_reset_at` 到期后自动重新参与调度；无需人工操作。半开期（默认冷却结束后 5 分钟）使用更敏感阈值；到期后未再触发即恢复正常阈值。
+- 持续时间：默认 **15 分钟**；启用退避后连续 tripped 依次 **15 → 30 → 60 分钟**（60 封顶）。`cooldown_minutes` 可设为 **5**（v2 将 `min_cooldown_minutes` 默认从 10 降到 5），此时默认退避为 5 → 10 → 20 → 40 → 60；如要每次固定 5/15 分钟，把 `backoff.enabled` 设为 false。退避计数的清零条件是“上一次冷却结束后连续健康满 30 分钟”（v2 无半开期），避免冷却期本身耗掉重置窗口。
+- 自动恢复：`IsSchedulableForModelWithContext` 读取到 `rate_limit_reset_at` 到期后自动重新参与调度；无需人工操作。冷却期间该 `(账号, 模型)` 不会有正常流量样本；到期后新样本按同一 v2 规则重新判断，旧样本被 `ignore_before_ms`/lookback 排除。
 - 顺带效果：冷却期间绑定在该账号上的粘性会话会被既有逻辑清除并改绑到其他账号；恢复后已绑定别处的热会话不会迁回（避免二次冷启动），新会话按账号 `priority` 自然优先回到低价账号。
-- 手动解除：后台账号列表执行 `clear-error`（`ClearAccountError`），既有逻辑清除 DB 模型级限流，新增的 1 行 hook 清理 Redis 守卫状态。若该实例尚未注册 Redis 缓存（从未处理过 OpenAI 请求），hook 为 no-op；Redis 残留键有 TTL（state 24h、samples/peers 15min、cooled/tripped 冷却+60s），不影响调度（调度只看 DB）。
+- 手动解除：后台账号列表执行 `clear-error`（`ClearAccountError`），既有逻辑清除 DB 模型级限流，新增的 1 行 hook 清理 Redis 守卫状态。若该实例尚未注册 Redis 缓存（从未处理过 OpenAI 请求），hook 为 no-op；Redis 残留键有 TTL（state 24h、samples 15min、cooled/tripped 冷却+60s），不影响调度（调度只看 DB）。
 - 保护：
   - 同模型最多同时冷却 `max_concurrent_cooled_per_model=2` 个账号（单键 Lua 原子占位）；
   - `tripped` 去重，写库/state 失败按本次 attempt 归属回滚 `tripped` 和 cooled 占位；
@@ -108,7 +112,7 @@ backend/internal/service/testdata/openai_text_guard/05-replay-events.csv
 ```
 
 - 夹具：2026-12-14–12-16 OpenAI 文本逐事件 27,550 行（列：`created_at, account_id, model, first_token_ms, duration_ms, request_type`），27,551 行含表头，md5 `bca661f5a0067b4cceb8f003621e5b66`；已提交入库，供 `TestOpenAITextGuardReplay*` 检测回放/生产模拟测试使用（CI 缺少会 `t.Skipf`，提交时不要删除）。
-- 回放结果（detection-only）：1102 首次暂停 12:32:38，12-16 00:00–09:00 健康基线不触发；生产模拟含退避后 1102 在 12-16 共暂停 4 次（09:21 15m、12:32 15m、12:51 30m、13:46 60m 覆盖 13:45–14:46 事故窗口）。
+- 回放结果（v2）：detection-only 回放 1011 次触发、1102 共 309 次（含连续重复；不模拟冷却），其中 1102 在 12-16 13:01:12 命中 `ttft20_count`、13:45:15 命中 `ttft30_count`，00:00–09:00 健康基线不触发；生产模拟（含冷却/退避/并发上限）1102 在 12-16 共暂停 4 次（09:19:18 15m、13:01:12 15m、13:45:15 30m、14:18:45 60m），事故窗口 13:45:15–14:46:27 内命中 2 次。
 
 ### 2.4 明确不改动的部分
 
@@ -154,32 +158,26 @@ openai_text_guard:config
   },
   "fast": {
     "enabled": true,
-    "window_samples": 5,
     "lookback_seconds": 600,
-    "min_slow_samples": 3,
-    "consecutive_slow": 3,
-    "ttft_ms": 10000,
-    "peer_multiplier": 3.0,
-    "peer_min_samples": 3,
-    "peer_min_accounts": 1,
-    "peer_max_accounts": 32,
-    "peer_sample_limit": 8,
-    "consecutive_ttft_ms": 30000,
+    "ttft20_ms": 20000,
+    "ttft20_count": 10,
+    "ttft30_ms": 30000,
+    "ttft30_count": 3,
     "cold_input_tokens": 50000,
     "cold_ttft_ms": 30000,
-    "max_samples": 16
+    "max_samples": 32
   },
   "http429": { "enabled": true, "cooldown_seconds": 120 },
   "cooldown_minutes": 15,
-  "min_cooldown_minutes": 10,
+  "min_cooldown_minutes": 5,
   "max_cooldown_minutes": 60,
   "backoff": { "enabled": true, "factor": 2.0, "reset_after_minutes": 30 },
-  "half_open": { "enabled": true, "minutes": 5, "window_samples": 3, "min_slow_samples": 2, "consecutive_slow": 2 },
   "max_concurrent_cooled_per_model": 2
 }
 ```
 
-- `account_allowlist` 只门控“判定与暂停”，不门控采样：白名单外账号仍会写样本，用于给白名单账号提供 peer 基线；否则灰度期相对判据永远不触发。`account_denylist` 则完全跳过该账号（不采样不判定）。
+- `account_allowlist` 只门控“判定与暂停”，不门控采样：白名单外账号仍会写样本（用于近期观测，开销很小），但不会触发暂停；v2 的计数规则不依赖 peer 基线。`account_denylist` 则完全跳过该账号（不采样不判定）。
+- v1 的旧字段（`window_samples`、`min_slow_samples`、`consecutive_slow`、`ttft_ms`、`peer_multiplier`、`peer_min_samples`、`peer_min_accounts`、`peer_max_accounts`、`peer_sample_limit`、`consecutive_ttft_ms`、`half_open.*`）在 v2 中被忽略（`json.Unmarshal` 忽略未知字段，旧配置 JSON 不会报错），但不会再改变行为；需要调阈值请使用 v2 的 `ttft20_ms/ttft20_count/ttft30_ms/ttft30_count/lookback_seconds/cold_ttft_ms/max_samples` 字段。
 - `models.mode`：
   - `text_default`（默认）：除硬排除 + `deny_prefixes` 之外的模型都视为文本；**黑名单外的长尾非文本模型需自行加入 deny**。生产推广建议用 `allowlist`。
   - `allowlist`：只有命中 `allow_prefixes`（前缀或精确匹配）的模型才算文本；图片/Spark 硬排除仍不可绕过。
@@ -190,7 +188,7 @@ openai_text_guard:config
 {"enabled":true,"dry_run":false,"account_allowlist":[1102],"models":{"mode":"allowlist","allow_prefixes":["gpt-6.3-astra"]}}
 ```
 
-  > 这是运行时 Redis 状态，不是代码默认值；若想全量生效，改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}` 或扩大 `account_allowlist` / `allow_prefixes`。改动最多 30 秒被各实例读到。
+  > 这是运行时 Redis 状态，不是代码默认值；该配置未覆盖 `fast`，v2 上线后会直接使用 v2 默认阈值（`lookback 10 分钟、20s×10、30s×3`）。若想全量生效，改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}` 或扩大 `account_allowlist` / `allow_prefixes`；若想改用 5 分钟冷却：`{"enabled":true,"dry_run":false,"account_allowlist":[1102],"models":{"mode":"allowlist","allow_prefixes":["gpt-6.3-astra"]},"cooldown_minutes":5}`（`min_cooldown_minutes` 默认已降到 5）。改动最多 30 秒被各实例读到。
 
 ### 3.2 启用/关闭命令（不要写入仓库或脚本中的密码）
 
@@ -212,7 +210,7 @@ ssh root@43.153.78.42 "docker exec sub2api-db-redis redis-cli -a '<redis密码>'
 
 - 服务端上线时（2026-12-17）默认是关闭：共享 Redis `openai_text_guard:config` 不存在（`EXISTS=0`），更新后功能未自动启用。
 - 2026-12-17 23:38 左右按用户要求写入 §3.1 的“1102 + gpt-6.3-astra、dry_run=false”配置用于实测；该配置在 Redis 中持久存在，无 TTL。
-- 回滚代码：`git revert 100cfb5bf613`（如果需要同时撤回文档提交也一并 revert），无迁移、无 wire/前端/DB 变更；Redis 键可 `DEL` 或等 TTL。
+- **2026-12-18 v2 触发条件收紧**：代码已改并测试（20s×10 / 30s×3、去除 peer 与半开、min_cooldown=5），需要重新构建镜像并逐台更新后生效；当前线上仍是 v1 镜像。v2 上线后当前 Redis 配置无需修改（未写 `fast` 覆盖，自动使用 v2 默认值）。回滚到 v1 镜像/代码见 `git revert` 对应提交；无迁移、无 wire/前端/DB 变更；Redis 键可 `DEL` 或等 TTL。
 
 ---
 
@@ -223,17 +221,17 @@ ssh root@43.153.78.42 "docker exec sub2api-db-redis redis-cli -a '<redis密码>'
 | Key | 类型 | TTL | 说明 |
 |---|---|---|---|
 | `openai_text_guard:config` | STRING | 无 | 配置 JSON，见 §3 |
-| `openai_text_guard:samples:{acct}:{modelToken}` | ZSET | 900s | 最近样本，score=eventMs，member=`<eventMs>:<instanceID>:<seq>:<ttftMs>:<cold>:<bad>`；每次写入裁到 lookback 内、上限 `max_samples=16` |
-| `openai_text_guard:peers:{modelToken}` | SET | 900s | 同模型账号索引（用于计算 peer 中位数） |
-| `openai_text_guard:state:{acct}:{modelToken}` | STRING(JSON) | 24h | `{guard_mode, trips, last_trip_ms, cooldown_until_ms, half_open_until_ms, ignore_before_ms}` |
+| `openai_text_guard:samples:{acct}:{modelToken}` | ZSET | 900s | 最近样本，score=eventMs，member=`<eventMs>:<instanceID>:<seq>:<ttftMs>:<cold>:<bad>`；每次写入裁到 lookback 内、上限 `max_samples=32` |
+| `openai_text_guard:state:{acct}:{modelToken}` | STRING(JSON) | 24h | `{guard_mode, trips, last_trip_ms, cooldown_until_ms, ignore_before_ms}`（旧状态里的 `half_open_until_ms` 会被忽略） |
 | `openai_text_guard:tripped:{acct}:{modelToken}` | STRING | 冷却+60s | `SET NX` trip 去重标记 |
 | `openai_text_guard:cooled:{modelToken}` | ZSET | 到期+60s | 同模型并发冷却占位（默认最多 2 个账号），Lua 原子占位/续期 |
 | `openai_text_guard:acct_models:{acct}` | SET | 24h | 该账号用过的 modelToken 集合，供 clear-error 有界清理 |
 
 - 事件时间 `eventMs` 在 hook 内同步取 `time.Now().UnixMilli()`，随消息入队，不使用 worker 的 Redis TIME；`instanceID` 每进程随机、`seq` 包级原子自增，避免 ZSET member 碰撞。
-- 状态机：`cooling`（now < cooldown_until）只记录样本跳过判定；`half_open`（cooldown_until ≤ now < half_open_until）用更敏感阈值；否则 `healthy` 正常阈值。
-- 新 pair 或 `guard_mode`（由 `dry_run` 派生：`dry_run`/`live`）变化：TTFT 路径重置 state（`guard_mode`、`ignore_before_ms=now`）并丢弃本轮评估；429 路径遇新 pair 可直接继续，只有模式切换才跳过。避免 dry_run 期间积累的旧 streak 在切 live 后立即触发。
+- 状态机（v2）：`now < cooldown_until_ms` 为冷却期，只记录样本、跳过判定；否则按 v2 规则直接评估（无半开期/无独立半开阈值）。
+- 新 pair 或 `guard_mode`（由 `dry_run` 派生：`dry_run`/`live`）变化：新 pair 写入初始 state 并**继续用当前样本评估**（首条样本不再丢失）；`guard_mode` 切换会重置 state（`guard_mode`、`ignore_before_ms=now`）并丢弃本轮评估，避免 dry_run 期间旧样本/旧计数在切 live 后立即触发；429 路径遇新 pair 直接继续，只有模式切换才跳过。
 - 任何 Redis 错误/超时记录限频警告（`openai_text_guard_cache_error`），本次样本/评估丢弃，不写 DB；fail-open。
+- v2 已移除 `openai_text_guard:peers:*` 的写入与读取（仓库层旧的 peer 方法已删除；Redis 中旧 peers 键会在 TTL 后自然过期）。
 
 ---
 
@@ -260,7 +258,7 @@ cd /opt/code/sub2api
 git fetch origin
 git log --oneline -5
 git diff --stat origin/main...HEAD        # 本地相对上游的全部改动
-git log --oneline origin/main..HEAD       # 本地多出的提交（含本功能 100cfb5bf613 + 文档提交）
+git log --oneline origin/main..HEAD       # 本地多出的提交（含本功能 100cfb5bf613 + 文档提交 + 2026-12-18 v2 触发条件提交）
 git diff --name-only HEAD -- \
   backend/internal/service/openai_gateway_usage.go \
   backend/internal/service/openai_account_scheduler.go \
@@ -333,19 +331,22 @@ GOFLAGS=-mod=mod GOPROXY=off go test ./internal/service/ -run 'OpenAITextGuard|I
 - 镜像：Tag `xj4007/sub2api:dev-main-100cfb5bf613-20261217T145534Z`，Digest `sha256:25dccb12d005626d72e1d828b68065036a13a0c9f699e958113f1d4c4c209044`。
 - 五台业务服务器（App-2 `43.173.102.239`、App-11 `154.21.198.41`、App-12 `107.149.99.122`、App-13 `104.233.150.24`、App-14 `186.244.211.15`）已逐台更新并核对：`running/healthy`、重启 0、镜像 ID/Digest 一致、本机与公网 `/health` 200、`/healthy` 200；未操作数据库服务器、未覆盖 `.env`/`data/config.yaml`。
 - 当前 Redis 配置：见 §3.1 的“1102 + gpt-6.3-astra、`dry_run=false`”。更新完成时该键原本不存在，是之后按用户要求手动启用的；回滚按 §3.2。
+- **2026-12-18 v2 状态**：v2 代码改动已完成并通过本地测试，但尚未构建镜像/更新五台服务器；线上运行镜像仍为 v1（`100cfb5bf613`）。完成构建+推送+逐台更新后，再把新提交/Tag/Digest 追加到本机 `deploy/DEPLOYMENT_SUMMARY_CURRENT_CN.md`。
 - 部署详细记录（固定 Digest、备份时间）在构建机本地 `deploy/DEPLOYMENT_SUMMARY_CURRENT_CN.md`（不提交 Git）。
 
 ---
 
 ## 8. 已知限制与后续可选增强
 
-- v1 是请求级快速触发（最近 5 条 ≥3 条慢 / 连续 3 条 ≥30s），不是 5 分钟桶检测；没有会话级逃逸（个别慢会话单独迁走）。
-- peer 中位数与并发 cooled 上限是**同模型全局**，不是同组；首轮灰度必须用 `account_allowlist` 限制（当前只放 1102），全量前按 group 检查承接余量。
+- v2 是请求级绝对计数触发（lookback 窗口内 20s×10 / 30s×3），不是 5 分钟桶检测；没有会话级逃逸（个别慢会话单独迁走）。
+- 计数窗口是滑动 lookback（默认 10 分钟）而非“自上次暂停以来累计”；窗口大小可调 `lookback_seconds`。
+- 并发 cooled 上限（`max_concurrent_cooled_per_model=2`）是**同模型全局**，不是同组；首轮灰度必须用 `account_allowlist` 限制（当前只放 1102），全量前按 group 检查承接余量。
+- 不区分同模型 global 慢 vs 单账号慢：v2 不使用 peer 相对比较，若上游整体变慢，多个账号可能分别达到 20s/30s 计数（并发 cooled 上限最多同时冷却 2 个/模型）。连续冷却计数另有 30 分钟健康重置。
 - `models.mode=text_default` 本质是黑名单：新非文本模型（长尾 audio/realtime 等）需加入 `deny_prefixes`；生产推广建议 allowlist。
 - 429 快速通道对 OAuth 不生效（保留 2 分钟自愈）；TTFT 通道不排除 OAuth。若将来希望 OAuth 也走 429 通道，必须重新评估同账号重试语义，不要直接删 `isOpenAIOAuthAccount` 跳过。
 - `clear-error` 的 Redis 清理依赖该实例曾注册缓存（处理过 OpenAI 请求即注册），未初始化实例 no-op；残留键有 TTL，且不影响调度（DB 模型冷却由既有 `ClearModelRateLimits` 清除）。
-- 未实现：调度器 advanced 初筛对模型级冷却的预检、按 group 的 peer/`cooled` 维度、合成探测请求（用户选择真实流量金丝雀）。
-- 线上实例数/`openai_advanced_scheduler_enabled`、1102 真实 429 头体本轮实现前已记录为未确认项；测试数据仅约 2 天，7 天误触率应作为全量发布门槛。
+- 未实现：调度器 advanced 初筛对模型级冷却的预检、按 group 的 `cooled` 维度、合成探测请求（用户选择真实流量金丝雀）。
+- 线上实例数、`openai_priority_scheduler:config`/`openai_advanced_scheduler_enabled` 与 1102 真实 429 头体仍未全部确认；测试数据仅约 2 天，7 天误触率应作为全量发布门槛。
 - `/healthy` 是前端 SPA 回退页（HTTP 200 但非健康 JSON），真实健康检查用 `/health`。
 
 ---
@@ -361,6 +362,7 @@ docker exec -i sub2api-db-postgres psql -U sub2api -d sub2api -c \
 ```
 
 - 期望 `reason` 为 `openai_text_rate_limit_guard`，`rate_limit_reset_at` 为 UTC RFC3339；到期后调度自动恢复，不需要人工执行任何命令。
-- 确认实例正在读到配置：Redis `GET openai_text_guard:config`；日志出现 `openai_text_guard_tripped`（真实）或 `openai_text_guard_would_trip`（dry_run）即为生效路径；`openai_text_guard_config_invalid` 表示 JSON 解析失败；`openai_text_guard_cache_error` 表示 Redis 访问失败（fail-open）；`openai_text_guard_skipped` 可能是 cooled 并发上限；`openai_text_guard_write_failed` 表示 DB 写冷却失败并按 attempt 回滚。
-- 如果 dry_run 切 live 后没有立即触发：这是设计行为（模式切换重置 state/`ignore_before_ms`，需要新样本累积）；请确认样本来自 `platform=openai`、允许账号/模型且请求成功带 `first_token_ms`。
+- 确认实例正在读到配置：Redis `GET openai_text_guard:config`；日志出现 `openai_text_guard_tripped`（真实）或 `openai_text_guard_would_trip`（dry_run）即为生效路径；v2 日志带 `reason=ttft20_count|ttft30_count|http429` 以及 `slow20`/`slow30` 计数；`openai_text_guard_config_invalid` 表示 JSON 解析失败；`openai_text_guard_cache_error` 表示 Redis 访问失败（fail-open）；`openai_text_guard_skipped` 可能是 cooled 并发上限；`openai_text_guard_write_failed` 表示 DB 写冷却失败并按 attempt 回滚。
+- 如果 dry_run 切 live 后没有立即触发：这是设计行为（模式切换重置 state/`ignore_before_ms`，需要重新累计 10 条 ≥20s 或 3 条 ≥30s）；请确认样本来自 `platform=openai`、允许账号/模型且请求成功带 `first_token_ms`，且样本时间在 lookback 窗口内。
+- 如果 v2 环境下只出现 3 条 21s 样本没有暂停：属于预期（21s 只计入 `slow20` 计数 3 条，未达到 10 条；25s 也只计入 20s 规则，不满足 30s 规则的门槛）。
 - 若手工清掉 Redis 守卫键：DB 中已有的模型级冷却仍会按 `rate_limit_reset_at` 生效到期；需要立即解除请走后台 clear-error 或 `ClearModelRateLimits` 路径，不要直接改表绕过既有审计。

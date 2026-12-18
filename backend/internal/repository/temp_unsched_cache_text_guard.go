@@ -24,7 +24,6 @@ import (
 const (
 	openAITextGuardConfigKey     = "openai_text_guard:config"
 	openAITextGuardSamplesPrefix = "openai_text_guard:samples:"
-	openAITextGuardPeersPrefix   = "openai_text_guard:peers:"
 	openAITextGuardStatePrefix   = "openai_text_guard:state:"
 	openAITextGuardTrippedPrefix = "openai_text_guard:tripped:"
 	openAITextGuardCooledPrefix  = "openai_text_guard:cooled:"
@@ -107,10 +106,6 @@ func openAITextGuardStateKey(accountID int64, modelToken string) string {
 
 func openAITextGuardTrippedKey(accountID int64, modelToken string) string {
 	return fmt.Sprintf("%s%d:%s", openAITextGuardTrippedPrefix, accountID, modelToken)
-}
-
-func openAITextGuardPeersKey(modelToken string) string {
-	return openAITextGuardPeersPrefix + modelToken
 }
 
 func openAITextGuardCooledKey(modelToken string) string {
@@ -215,43 +210,6 @@ func (c *tempUnschedCache) ListOpenAITextGuardSamples(ctx context.Context, accou
 		samples = samples[len(samples)-limit:]
 	}
 	return samples, nil
-}
-
-func (c *tempUnschedCache) RegisterOpenAITextGuardPeer(ctx context.Context, modelKey string, accountID int64, ttlSeconds int) error {
-	if accountID <= 0 || strings.TrimSpace(modelKey) == "" {
-		return nil
-	}
-	if ttlSeconds < 1 {
-		ttlSeconds = 1
-	}
-	key := openAITextGuardPeersKey(openAITextGuardModelToken(modelKey))
-	pipe := c.rdb.Pipeline()
-	pipe.SAdd(ctx, key, openAITextGuardAccountMember(accountID))
-	pipe.Expire(ctx, key, openAITextGuardTTL(ttlSeconds))
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-func (c *tempUnschedCache) ListOpenAITextGuardPeers(ctx context.Context, modelKey string, limit int) ([]int64, error) {
-	if strings.TrimSpace(modelKey) == "" {
-		return nil, nil
-	}
-	members, err := c.rdb.SMembers(ctx, openAITextGuardPeersKey(openAITextGuardModelToken(modelKey))).Result()
-	if err != nil {
-		return nil, err
-	}
-	peers := make([]int64, 0, len(members))
-	for _, member := range members {
-		id, convErr := strconv.ParseInt(member, 10, 64)
-		if convErr != nil || id <= 0 {
-			continue
-		}
-		peers = append(peers, id)
-		if limit > 0 && len(peers) >= limit {
-			break
-		}
-	}
-	return peers, nil
 }
 
 func (c *tempUnschedCache) GetOpenAITextGuardState(ctx context.Context, accountID int64, modelKey string) (service.OpenAITextGuardState, bool, error) {
@@ -366,7 +324,6 @@ func (c *tempUnschedCache) ClearOpenAITextGuardAccount(ctx context.Context, acco
 			continue
 		}
 		pipe.Del(ctx, openAITextGuardSamplesKey(accountID, token), openAITextGuardStateKey(accountID, token), openAITextGuardTrippedKey(accountID, token))
-		pipe.SRem(ctx, openAITextGuardPeersKey(token), member)
 		pipe.ZRem(ctx, openAITextGuardCooledKey(token), member)
 	}
 	pipe.Del(ctx, openAITextGuardAccountModelsKey(accountID))

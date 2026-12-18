@@ -36,11 +36,14 @@ func TestParseOpenAITextRateLimitGuardSettings(t *testing.T) {
 		require.False(t, cfg.Enabled)
 		require.True(t, cfg.DryRun)
 		require.Equal(t, 15*time.Minute, cfg.Cooldown)
-		require.Equal(t, 5, cfg.Fast.WindowSamples)
-		require.Equal(t, 3, cfg.Fast.MinSlowSamples)
-		require.Equal(t, 10*time.Second, cfg.Fast.TTFT)
-		require.Equal(t, 3.0, cfg.Fast.PeerMultiplier)
+		require.Equal(t, 5*time.Minute, cfg.MinCooldown, "5-minute cooldown must be allowed")
+		require.Equal(t, 10*time.Minute, cfg.Fast.Lookback)
+		require.Equal(t, 20*time.Second, cfg.Fast.TTFT20)
+		require.Equal(t, 10, cfg.Fast.TTFT20Count)
+		require.Equal(t, 30*time.Second, cfg.Fast.TTFT30)
+		require.Equal(t, 3, cfg.Fast.TTFT30Count)
 		require.Equal(t, 30*time.Second, cfg.Fast.ColdTTFT)
+		require.Equal(t, 32, cfg.Fast.MaxSamples)
 		require.True(t, cfg.BackoffEnabled)
 		require.Equal(t, 2, cfg.MaxConcurrentCooledPerModel)
 	})
@@ -52,18 +55,28 @@ func TestParseOpenAITextRateLimitGuardSettings(t *testing.T) {
 		require.True(t, cfg.DryRun)
 	})
 
-	t.Run("overrides are clamped", func(t *testing.T) {
-		cfg, err := parseOpenAITextRateLimitGuardSettings(`{"enabled":true,"dry_run":false,"account_allowlist":[1102],"cooldown_minutes":9999,"min_cooldown_minutes":5,"max_cooldown_minutes":30,"fast":{"window_samples":3,"min_slow_samples":9,"ttft_ms":10,"peer_multiplier":0.1,"cold_ttft_ms":0}}`)
+	t.Run("overrides are clamped and max samples covers counts", func(t *testing.T) {
+		cfg, err := parseOpenAITextRateLimitGuardSettings(`{"enabled":true,"dry_run":false,"account_allowlist":[1102],"cooldown_minutes":5,"min_cooldown_minutes":1,"max_cooldown_minutes":15,"fast":{"lookback_seconds":10,"ttft20_ms":100,"ttft20_count":12,"ttft30_ms":50,"ttft30_count":4,"cold_ttft_ms":0,"max_samples":8}}`)
 		require.NoError(t, err)
 		require.True(t, cfg.Enabled)
 		require.False(t, cfg.DryRun)
 		require.Equal(t, []int64{1102}, cfg.AccountAllowlist)
-		require.Equal(t, 30*time.Minute, cfg.Cooldown, "cooldown is clamped to max")
-		require.Equal(t, 3, cfg.Fast.WindowSamples)
-		require.Equal(t, 3, cfg.Fast.MinSlowSamples, "min slow cannot exceed window")
-		require.Equal(t, time.Second, cfg.Fast.TTFT, "ttft floor")
-		require.Equal(t, 1.0, cfg.Fast.PeerMultiplier, "multiplier floor")
-		require.Equal(t, time.Duration(0), cfg.Fast.ColdTTFT, "0 disables cold samples")
+		require.Equal(t, 5*time.Minute, cfg.Cooldown)
+		require.Equal(t, time.Minute, cfg.MinCooldown)
+		require.Equal(t, 15*time.Minute, cfg.MaxCooldown)
+		require.Equal(t, time.Minute, cfg.Fast.Lookback, "lookback floor")
+		require.Equal(t, time.Second, cfg.Fast.TTFT20, "ttft floor")
+		require.Equal(t, 12, cfg.Fast.TTFT20Count)
+		require.Equal(t, time.Second, cfg.Fast.TTFT30, "30s threshold cannot be lower than 20s threshold")
+		require.Equal(t, 4, cfg.Fast.TTFT30Count)
+		require.Equal(t, time.Duration(0), cfg.Fast.ColdTTFT, "0 disables counting cold samples below threshold")
+		require.Equal(t, 12, cfg.Fast.MaxSamples, "sample buffer must cover the larger count threshold")
+	})
+
+	t.Run("cooldown clamped to max", func(t *testing.T) {
+		cfg, err := parseOpenAITextRateLimitGuardSettings(`{"cooldown_minutes":9999,"min_cooldown_minutes":5,"max_cooldown_minutes":30}`)
+		require.NoError(t, err)
+		require.Equal(t, 30*time.Minute, cfg.Cooldown)
 	})
 
 	t.Run("deny prefixes merge by default and replace on demand", func(t *testing.T) {
@@ -106,16 +119,12 @@ func TestOpenAITextGuardCooldownForBackoff(t *testing.T) {
 	require.Equal(t, 60*time.Minute, openAITextGuardCooldownFor(cfg, 3))
 	require.Equal(t, 60*time.Minute, openAITextGuardCooldownFor(cfg, 9), "capped at max")
 
-	cfg.BackoffEnabled = false
-	require.Equal(t, 15*time.Minute, openAITextGuardCooldownFor(cfg, 5))
-}
+	cfg.Cooldown = 5 * time.Minute
+	require.Equal(t, 5*time.Minute, openAITextGuardCooldownFor(cfg, 1))
+	require.Equal(t, 10*time.Minute, openAITextGuardCooldownFor(cfg, 2))
 
-func TestOpenAITextGuardStatePhase(t *testing.T) {
-	state := OpenAITextGuardState{CooldownUntilMs: 2000, HalfOpenUntilMs: 3000}
-	require.Equal(t, openAITextGuardPhaseCooling, state.phase(1999))
-	require.Equal(t, openAITextGuardPhaseHalfOpen, state.phase(2000))
-	require.Equal(t, openAITextGuardPhaseHalfOpen, state.phase(2999))
-	require.Equal(t, openAITextGuardPhaseHealthy, state.phase(3000))
+	cfg.BackoffEnabled = false
+	require.Equal(t, 5*time.Minute, openAITextGuardCooldownFor(cfg, 5))
 }
 
 func sample(eventMs int64, ttftMs int) OpenAITextGuardSample {
@@ -124,65 +133,94 @@ func sample(eventMs int64, ttftMs int) OpenAITextGuardSample {
 
 func TestEvaluateOpenAITextGuardTrigger(t *testing.T) {
 	cfg := defaultOpenAITextRateLimitGuardSettings()
-	params := openAITextGuardTriggerParamsFor(cfg, false)
+	params := openAITextGuardTriggerParamsFor(cfg)
 
-	t.Run("recent slow ratio trips with healthy peers", func(t *testing.T) {
-		own := []OpenAITextGuardSample{sample(1, 30_000), sample(2, 4_000), sample(3, 28_000), sample(4, 5_000), sample(5, 40_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, []int{5000}, params)
+	t.Run("ten samples at 20s trips the 20s rule", func(t *testing.T) {
+		own := make([]OpenAITextGuardSample, 0, 10)
+		for i := 0; i < 9; i++ {
+			own = append(own, sample(int64(i+1), 20_000))
+		}
+		require.False(t, evaluateOpenAITextGuardTrigger(own, params).Trip, "9 is below the 10-sample threshold")
+		own = append(own, sample(10, 20_000))
+		decision := evaluateOpenAITextGuardTrigger(own, params)
 		require.True(t, decision.Trip)
-		require.Equal(t, "recent_slow_ratio", decision.Reason)
+		require.Equal(t, "ttft20_count", decision.Reason)
+		require.Equal(t, 10, decision.Slow20)
+		require.Equal(t, 0, decision.Slow30)
+	})
+
+	t.Run("three samples at 30s trip the 30s rule", func(t *testing.T) {
+		own := []OpenAITextGuardSample{sample(1, 30_000), sample(2, 45_000), sample(3, 60_000)}
+		decision := evaluateOpenAITextGuardTrigger(own, params)
+		require.True(t, decision.Trip)
+		require.Equal(t, "ttft30_count", decision.Reason)
+		require.Equal(t, 3, decision.Slow30)
 		require.Equal(t, 3, decision.SlowSamples)
-		require.Equal(t, 5000, decision.PeerMedianMs)
 	})
 
-	t.Run("absolute threshold alone never trips without peers", func(t *testing.T) {
-		own := []OpenAITextGuardSample{sample(1, 12_000), sample(2, 12_000), sample(3, 12_000), sample(4, 12_000), sample(5, 12_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, nil, params)
-		require.False(t, decision.Trip, "fail-open when peer data is insufficient")
+	t.Run("two 30s samples do not trip without enough 20s samples", func(t *testing.T) {
+		own := []OpenAITextGuardSample{sample(1, 31_000), sample(2, 35_000), sample(3, 4_000), sample(4, 25_000)}
+		decision := evaluateOpenAITextGuardTrigger(own, params)
+		require.False(t, decision.Trip)
+		require.Equal(t, 2, decision.Slow30)
+		require.Equal(t, 3, decision.Slow20)
 	})
 
-	t.Run("fast peers do not make a normal account look slow", func(t *testing.T) {
-		own := []OpenAITextGuardSample{sample(1, 11_000), sample(2, 11_000), sample(3, 11_000), sample(4, 11_000), sample(5, 11_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, []int{6000}, params)
-		require.False(t, decision.Trip, "11s is below 3x of a 6s peer median")
-	})
-
-	t.Run("three consecutive very slow samples trip without peers", func(t *testing.T) {
-		own := []OpenAITextGuardSample{sample(1, 31_000), sample(2, 45_000), sample(3, 60_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, nil, params)
+	t.Run("20s count can trip while below 30s threshold", func(t *testing.T) {
+		own := make([]OpenAITextGuardSample, 0, 11)
+		for _, ttft := range []int{31_000, 33_000, 21_000, 22_000, 23_000, 24_000, 25_000, 26_000, 27_000, 28_000} {
+			own = append(own, sample(int64(len(own)+1), ttft))
+		}
+		decision := evaluateOpenAITextGuardTrigger(own, params)
 		require.True(t, decision.Trip)
-		require.Equal(t, "consecutive_slow", decision.Reason)
+		require.Equal(t, "ttft20_count", decision.Reason)
+		require.Equal(t, 10, decision.Slow20)
+		require.Equal(t, 2, decision.Slow30)
 	})
 
-	t.Run("cold samples use the relaxed threshold", func(t *testing.T) {
-		cold := OpenAITextGuardSample{EventMs: 1, TTFTMs: 18_000, Cold: true}
-		own := []OpenAITextGuardSample{cold, {EventMs: 2, TTFTMs: 18_000, Cold: true}, {EventMs: 3, TTFTMs: 18_000, Cold: true}, sample(4, 3_000), sample(5, 3_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, []int{4000}, params)
-		require.False(t, decision.Trip, "18s cold prefill is below the 30s cold threshold")
+	t.Run("11s and 19s samples never count", func(t *testing.T) {
+		own := make([]OpenAITextGuardSample, 0, 15)
+		for i := 0; i < 15; i++ {
+			own = append(own, sample(int64(i+1), 19_999))
+		}
+		require.False(t, evaluateOpenAITextGuardTrigger(own, params).Trip)
 	})
 
-	t.Run("cold samples above the relaxed threshold still count", func(t *testing.T) {
-		cold := OpenAITextGuardSample{EventMs: 1, TTFTMs: 35_000, Cold: true}
-		own := []OpenAITextGuardSample{cold, {EventMs: 2, TTFTMs: 36_000, Cold: true}, {EventMs: 3, TTFTMs: 33_000, Cold: true}, sample(4, 3_000), sample(5, 3_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, []int{4000}, params)
+	t.Run("cold samples below the cold threshold are skipped", func(t *testing.T) {
+		own := []OpenAITextGuardSample{
+			{EventMs: 1, TTFTMs: 25_000, Cold: true},
+			{EventMs: 2, TTFTMs: 25_000, Cold: true},
+			{EventMs: 3, TTFTMs: 25_000, Cold: true},
+		}
+		decision := evaluateOpenAITextGuardTrigger(own, params)
+		require.False(t, decision.Trip)
+		require.Equal(t, 0, decision.Slow20)
+		require.Equal(t, 0, decision.Slow30)
+	})
+
+	t.Run("cold samples at or above the cold threshold count", func(t *testing.T) {
+		own := []OpenAITextGuardSample{
+			{EventMs: 1, TTFTMs: 31_000, Cold: true},
+			{EventMs: 2, TTFTMs: 31_000, Cold: true},
+			{EventMs: 3, TTFTMs: 31_000, Cold: true},
+		}
+		decision := evaluateOpenAITextGuardTrigger(own, params)
 		require.True(t, decision.Trip)
-		require.Equal(t, "recent_slow_ratio", decision.Reason)
+		require.Equal(t, "ttft30_count", decision.Reason)
 	})
 
-	t.Run("bad samples count as slow", func(t *testing.T) {
-		bad := OpenAITextGuardSample{EventMs: 1, Bad: true}
-		own := []OpenAITextGuardSample{bad, {EventMs: 2, Bad: true}, {EventMs: 3, Bad: true}, sample(4, 3_000), sample(5, 3_000)}
-		decision := evaluateOpenAITextGuardTrigger(own, []int{4000}, params)
+	t.Run("failed samples count toward both thresholds", func(t *testing.T) {
+		own := []OpenAITextGuardSample{{EventMs: 1, Bad: true}, {EventMs: 2, Bad: true}, {EventMs: 3, Bad: true}}
+		decision := evaluateOpenAITextGuardTrigger(own, params)
 		require.True(t, decision.Trip)
+		require.Equal(t, "ttft30_count", decision.Reason)
+		require.Equal(t, 3, decision.Slow20)
+		require.Equal(t, 3, decision.Slow30)
 	})
 
-	t.Run("half open uses a more sensitive window", func(t *testing.T) {
-		half := openAITextGuardTriggerParamsFor(cfg, true)
-		require.Equal(t, 3, half.WindowSamples)
-		require.Equal(t, 2, half.MinSlowSamples)
-		own := []OpenAITextGuardSample{sample(1, 30_000), sample(2, 4_000), sample(3, 35_000)}
-		require.False(t, evaluateOpenAITextGuardTrigger(own, []int{5000}, params).Trip)
-		require.True(t, evaluateOpenAITextGuardTrigger(own, []int{5000}, half).Trip)
+	t.Run("thresholds are inclusive", func(t *testing.T) {
+		own := []OpenAITextGuardSample{sample(1, 30_000), sample(2, 30_000), sample(3, 30_000)}
+		require.True(t, evaluateOpenAITextGuardTrigger(own, params).Trip)
 	})
 }
 
@@ -204,10 +242,10 @@ type openAITextGuardSimPair struct {
 	trippedUntilMs int64
 }
 
-// openAITextGuardReplay 复刻在线判定：按事件时间维护每个 (账号, 模型) 的样本窗口，
-// 用同模型其他账号的样本算 peer 中位数，再调用与线上相同的纯函数判定。
-// simulate=true 时额外模拟冷却、半开、退避、并发冷却上限与 tripped 去重
-// （冷却期内该 (账号, 模型) 不会有新样本）；simulate=false 为 detection-only。
+// openAITextGuardReplay 复刻线上 v2 判定：按事件时间维护每个 (账号, 模型) 的近期样本
+// （lookback + max_samples），用与线上相同的纯函数判定；simulate=true 时额外模拟冷却、
+// 退避、并发冷却上限与 tripped 去重（冷却期内该 (账号, 模型) 不会有新样本）。
+// simulate=false 为 detection-only。
 type openAITextGuardReplay struct {
 	cfg      openAITextRateLimitGuardSettings
 	simulate bool
@@ -229,20 +267,16 @@ func (r *openAITextGuardReplay) pair(accountID int64, model string) *openAITextG
 	return r.pairs[model][accountID]
 }
 
-func (r *openAITextGuardReplay) window(accountID int64, model string, nowMs int64, limit int, ignoreBeforeMs int64) []OpenAITextGuardSample {
-	pair := r.pair(accountID, model)
+func (r *openAITextGuardReplay) window(pair *openAITextGuardSimPair, nowMs int64) []OpenAITextGuardSample {
 	since := nowMs - r.cfg.Fast.Lookback.Milliseconds()
-	if ignoreBeforeMs+1 > since {
-		since = ignoreBeforeMs + 1
+	if r.simulate && pair.state.IgnoreBeforeMs+1 > since {
+		since = pair.state.IgnoreBeforeMs + 1
 	}
 	out := make([]OpenAITextGuardSample, 0, len(pair.samples))
 	for _, s := range pair.samples {
 		if s.EventMs >= since {
 			out = append(out, s)
 		}
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[len(out)-limit:]
 	}
 	return out
 }
@@ -258,48 +292,8 @@ func (r *openAITextGuardReplay) feed(accountID int64, model string, s OpenAIText
 		pair.samples = pair.samples[len(pair.samples)-r.cfg.Fast.MaxSamples:]
 	}
 
-	phase := openAITextGuardPhaseHealthy
-	if r.simulate {
-		phase = pair.state.phase(nowMs)
-	}
-	params := openAITextGuardTriggerParamsFor(r.cfg, phase == openAITextGuardPhaseHalfOpen)
-	limit := params.WindowSamples
-	if params.ConsecutiveSlow > limit {
-		limit = params.ConsecutiveSlow
-	}
-	ignoreBefore := int64(0)
-	if r.simulate {
-		ignoreBefore = pair.state.IgnoreBeforeMs
-	}
-	own := r.window(accountID, model, nowMs, limit, ignoreBefore)
-	if !openAITextGuardHasCandidate(own, params) {
-		return
-	}
-
-	medians := make([]int, 0, len(r.pairs[model]))
-	for peerID := range r.pairs[model] {
-		if peerID == accountID {
-			continue
-		}
-		peerSamples := r.window(peerID, model, nowMs, r.cfg.Fast.PeerSampleLimit, 0)
-		values := make([]int, 0, len(peerSamples))
-		for _, ps := range peerSamples {
-			if ps.Bad || ps.TTFTMs <= 0 {
-				continue
-			}
-			values = append(values, ps.TTFTMs)
-		}
-		if len(values) < r.cfg.Fast.PeerMinSamples {
-			continue
-		}
-		median := openAITextGuardMedian(values)
-		if median >= int(r.cfg.Fast.TTFT.Milliseconds()) {
-			continue // 与线上 peerMedians 一致：自身已慢的账号不参与基线
-		}
-		medians = append(medians, median)
-	}
-
-	decision := evaluateOpenAITextGuardTrigger(own, medians, params)
+	own := r.window(pair, nowMs)
+	decision := evaluateOpenAITextGuardTrigger(own, openAITextGuardTriggerParamsFor(r.cfg))
 	if !decision.Trip {
 		return
 	}
@@ -315,16 +309,13 @@ func (r *openAITextGuardReplay) feed(accountID int64, model string, s OpenAIText
 		if cooled >= r.cfg.MaxConcurrentCooledPerModel || nowMs < pair.trippedUntilMs {
 			return
 		}
-		cooldown = openAITextGuardCooldownFor(r.cfg, openAITextGuardNextTrips(pair.state, nowMs, r.cfg))
-		pair.state.Trips = openAITextGuardNextTrips(pair.state, nowMs, r.cfg)
+		trips := openAITextGuardNextTrips(pair.state, nowMs, r.cfg)
+		cooldown = openAITextGuardCooldownFor(r.cfg, trips)
+		pair.state.Trips = trips
 		pair.state.LastTripMs = nowMs
 		pair.state.CooldownUntilMs = nowMs + cooldown.Milliseconds()
-		pair.state.HalfOpenUntilMs = 0
-		if r.cfg.HalfOpenEnabled {
-			pair.state.HalfOpenUntilMs = pair.state.CooldownUntilMs + r.cfg.HalfOpenMinutes.Milliseconds()
-		}
 		pair.state.IgnoreBeforeMs = nowMs
-		pair.trippedUntilMs = nowMs + cooldown.Milliseconds() + 60000
+		pair.trippedUntilMs = nowMs + cooldown.Milliseconds() + 60_000
 	}
 	r.trips = append(r.trips, openAITextGuardReplayTrip{accountID: accountID, model: model, eventMs: nowMs, reason: decision.Reason, cooldown: cooldown})
 }
@@ -394,35 +385,35 @@ func openAITextGuardReplayTime(trip openAITextGuardReplayTrip) time.Time {
 }
 
 // TestOpenAITextGuardReplayDetectsAccount1102 用 2026-12-14~12-16 的真实逐事件样本
-// 回放快速触发（detection-only：不模拟冷却/半开，因此命中后会连续触发）。
+// 回放 v2 触发（detection-only：不模拟冷却，因此命中后会连续触发）。
 func TestOpenAITextGuardReplayDetectsAccount1102(t *testing.T) {
 	replay := runOpenAITextGuardReplay(t, false)
 	trips := openAITextGuardReplayTripsFor(replay, 1102)
 	require.NotEmpty(t, trips)
 
 	shanghai := openAITextGuardReplayZone
-	windowStart := time.Date(2026, 12, 16, 11, 48, 0, 0, shanghai)
-	windowEnd := time.Date(2026, 12, 16, 12, 40, 0, 0, shanghai)
 	baselineStart := time.Date(2026, 12, 16, 0, 0, 0, 0, shanghai)
 	baselineEnd := time.Date(2026, 12, 16, 9, 0, 0, 0, shanghai)
-
-	firstInWindow := time.Time{}
+	var saw20, saw30 bool
 	for _, trip := range trips {
 		at := openAITextGuardReplayTime(trip)
 		require.False(t, at.After(baselineStart) && at.Before(baselineEnd),
 			"healthy baseline (12-16 00:00-09:00) must not trip: %s", at.Format("2006-01-02 15:04:05"))
-		if firstInWindow.IsZero() && at.After(windowStart) && !at.After(windowEnd) {
-			firstInWindow = at
+		clock := at.Format("15:04:05")
+		if clock == "13:01:12" && trip.reason == "ttft20_count" {
+			saw20 = true
+		}
+		if clock == "13:45:15" && trip.reason == "ttft30_count" {
+			saw30 = true
 		}
 	}
-	require.False(t, firstInWindow.IsZero(), "expected a trip for 1102 inside 11:48-12:40")
-	t.Logf("detection-only: total trips=%d, 1102 trips=%d, first trip in incident window=%s",
-		len(replay.trips), len(trips), firstInWindow.Format("15:04:05"))
+	require.True(t, saw20, "expected 1102 ttft20_count trip at 13:01:12")
+	require.True(t, saw30, "expected 1102 ttft30_count trip at 13:45:15")
+	t.Logf("detection-only: total trips=%d, 1102 trips=%d", len(replay.trips), len(trips))
 }
 
-// TestOpenAITextGuardReplayProductionSimulation 在回放里模拟冷却、半开、退避、
-// 并发冷却上限与 tripped 去重，验证线上行为：首次暂停落在事故窗口内，且退避后
-// 不会在恢复期反复抖动。
+// TestOpenAITextGuardReplayProductionSimulation 在回放里模拟冷却、退避、并发冷却上限
+// 与 tripped 去重，验证线上行为：健康基线不触发，事故窗口内能检测并暂停。
 func TestOpenAITextGuardReplayProductionSimulation(t *testing.T) {
 	replay := runOpenAITextGuardReplay(t, true)
 	trips := openAITextGuardReplayTripsFor(replay, 1102)
@@ -431,47 +422,28 @@ func TestOpenAITextGuardReplayProductionSimulation(t *testing.T) {
 	shanghai := openAITextGuardReplayZone
 	dayStart := time.Date(2026, 12, 16, 0, 0, 0, 0, shanghai)
 	dayEnd := dayStart.Add(24 * time.Hour)
-	windowStart := time.Date(2026, 12, 16, 11, 48, 0, 0, shanghai)
-	windowEnd := time.Date(2026, 12, 16, 12, 40, 0, 0, shanghai)
+	baselineEnd := time.Date(2026, 12, 16, 9, 0, 0, 0, shanghai)
+	incidentStart := time.Date(2026, 12, 16, 13, 45, 15, 0, shanghai)
+	incidentEnd := time.Date(2026, 12, 16, 14, 46, 27, 0, shanghai)
 
 	var dayTrips []openAITextGuardReplayTrip
+	incidentTrips := 0
 	for _, trip := range trips {
 		at := openAITextGuardReplayTime(trip)
+		require.False(t, at.After(dayStart) && at.Before(baselineEnd),
+			"healthy baseline (00:00-09:00) must not trip: %s", at.Format("15:04:05"))
 		if at.After(dayStart) && at.Before(dayEnd) {
 			dayTrips = append(dayTrips, trip)
+			t.Logf("1102 trip at %s reason=%s cooldown=%s", at.Format("15:04:05"), trip.reason, trip.cooldown)
+		}
+		if at.After(incidentStart) && at.Before(incidentEnd) {
+			incidentTrips++
 		}
 	}
 	require.NotEmpty(t, dayTrips)
-	for _, trip := range dayTrips {
-		t.Logf("1102 trip at %s reason=%s cooldown=%s", openAITextGuardReplayTime(trip).Format("15:04:05"), trip.reason, trip.cooldown)
-	}
-
-	baselineEnd := time.Date(2026, 12, 16, 9, 0, 0, 0, shanghai)
-	onsetTrip := time.Time{}
-	for _, trip := range dayTrips {
-		at := openAITextGuardReplayTime(trip)
-		require.False(t, at.Before(baselineEnd), "healthy baseline (00:00-09:00) must not trip: %s", at.Format("15:04:05"))
-		if onsetTrip.IsZero() && at.After(windowStart) && !at.After(windowEnd) {
-			onsetTrip = at
-		}
-	}
-	require.False(t, onsetTrip.IsZero(), "expected a trip for 1102 inside 11:48-12:40")
-	require.LessOrEqual(t, len(dayTrips), 8, "backoff must keep the daily trip count bounded")
-
-	// 事故窗口（13:45:15-14:46:27）内最多再暂停一次，且必须已退避到最长冷却，
-	// 这样整个窗口都处在暂停状态，不会在恢复期反复抖动。
-	incidentStart := time.Date(2026, 12, 16, 13, 45, 15, 0, shanghai)
-	incidentEnd := time.Date(2026, 12, 16, 14, 46, 27, 0, shanghai)
-	incidentTrips := 0
-	for _, trip := range dayTrips {
-		at := openAITextGuardReplayTime(trip)
-		if at.After(incidentStart) && at.Before(incidentEnd) {
-			incidentTrips++
-			require.GreaterOrEqual(t, trip.cooldown, 60*time.Minute, "trip inside the incident window must already be fully backed off")
-			require.True(t, at.Sub(incidentStart) <= 3*time.Minute, "incident should be detected within minutes: %s", at.Format("15:04:05"))
-		}
-	}
-	require.LessOrEqual(t, incidentTrips, 1, "the incident window should be covered by a single fully backed-off cooldown")
-	t.Logf("production simulation: total trips=%d, 1102 trips on 12-16=%d, onset trip=%s",
-		len(replay.trips), len(dayTrips), onsetTrip.Format("15:04:05"))
+	require.LessOrEqual(t, len(dayTrips), 8, "cooldown/backoff must keep the daily trip count bounded")
+	require.GreaterOrEqual(t, incidentTrips, 1, "the 13:45-14:46 incident window must trigger at least once")
+	require.LessOrEqual(t, incidentTrips, 4, "the incident window should be bounded by cooldown/backoff")
+	t.Logf("production simulation: total trips=%d, 1102 trips on 12-16=%d, incident trips=%d",
+		len(replay.trips), len(dayTrips), incidentTrips)
 }
