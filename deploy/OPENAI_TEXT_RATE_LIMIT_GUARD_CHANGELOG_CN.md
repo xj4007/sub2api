@@ -7,7 +7,7 @@
 变更历史：
 
 - **2026-12-17 v1**：双信号触发（429 + 首字延迟，5 条中 3 条 ≥10s 且 ≥3×健康 peer / 连续 3 条 ≥30s），15 分钟冷却 + 退避，半开期敏感阈值。已上线五台业务服务器。
-- **2026-12-18 v2**：按用户要求收紧首字条件为：lookback 窗口内 **≥20s 计数 ≥10 次** 或 **≥30s（含失败/超时）计数 ≥3 次**立即暂停；移除 peer 相对比较、移除半开敏感阈值与半开配置；冷却最小值从 10 分钟降为 5 分钟（可配 5 或 15；退避默认保留）。当前代码已改并测试，**需重新构建镜像并更新服务器后才在线上生效**（线上仍是 v1 镜像）。
+- **2026-12-18 v2**：按用户要求收紧首字条件为：lookback 窗口内 **≥20s 计数 ≥10 次** 或 **≥30s（含失败/超时）计数 ≥3 次**立即暂停；移除 peer 相对比较、移除半开敏感阈值与半开配置；冷却最小值从 10 分钟降为 5 分钟（可配 5 或 15；退避默认保留）。已构建镜像并逐台更新五台服务器；**同时按用户要求把共享 Redis `openai_text_guard:config` 改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}`，对所有已启用 OpenAI 文本模型账号生效**（默认冷却仍为 15 分钟 + 退避，未设置 `cooldown_minutes` 覆盖）。
 
 ---
 
@@ -182,13 +182,14 @@ openai_text_guard:config
   - `text_default`（默认）：除硬排除 + `deny_prefixes` 之外的模型都视为文本；**黑名单外的长尾非文本模型需自行加入 deny**。生产推广建议用 `allowlist`。
   - `allowlist`：只有命中 `allow_prefixes`（前缀或精确匹配）的模型才算文本；图片/Spark 硬排除仍不可绕过。
   - `deny_prefixes` 合并语义：缺省/`null`/显式 `[]` 都使用并合并内置默认；显式数组默认与内置默认合并；只有 `deny_mode: "replace"` 才整体替换软 deny（硬排除图片/Spark 不可去掉）。
-- 当前线上配置（2026-12-17 用户测试启用，只针对 1102 单模型，`dry_run=false`，真实暂停）：
+- 当前线上配置（2026-12-18 全部五台更新到 v2 后按要求全量启用；`dry_run=false`，真实暂停）：
 
 ```json
-{"enabled":true,"dry_run":false,"account_allowlist":[1102],"models":{"mode":"allowlist","allow_prefixes":["gpt-6.3-astra"]}}
+{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}
 ```
 
-  > 这是运行时 Redis 状态，不是代码默认值；该配置未覆盖 `fast`，v2 上线后会直接使用 v2 默认阈值（`lookback 10 分钟、20s×10、30s×3`）。若想全量生效，改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}` 或扩大 `account_allowlist` / `allow_prefixes`；若想改用 5 分钟冷却：`{"enabled":true,"dry_run":false,"account_allowlist":[1102],"models":{"mode":"allowlist","allow_prefixes":["gpt-6.3-astra"]},"cooldown_minutes":5}`（`min_cooldown_minutes` 默认已降到 5）。改动最多 30 秒被各实例读到。
+  > 这是运行时 Redis 状态，不是代码默认值；未设置 `account_allowlist` 即对全部 OpenAI 平台账号生效，`models.mode=text_default` 硬排除图片/Spark 并软排除 embedding/audio 等非文本前缀；未覆盖 `fast`，使用 v2 默认阈值（`lookback 10 分钟、20s×10、30s×3`）；未覆盖 `cooldown_minutes`，使用默认 15 分钟 + 退避 15→30→60。
+  > 2026-12-17 测试时曾使用 `{"enabled":true,"dry_run":false,"account_allowlist":[1102],"models":{"mode":"allowlist","allow_prefixes":["gpt-6.3-astra"]}}` 只针对 1102 单模型灰度；2026-12-18 全量更新后已替换为上面的全量配置。若想重新缩窄范围，可恢复旧配置并把 `models.mode`/`allow_prefixes` 按需改回。若想改用 5 分钟冷却：在当前配置上加 `"cooldown_minutes":5`（`min_cooldown_minutes` 默认已降到 5；退避仍开启时依次为 5→10→20→40→60）。改动最多 30 秒被各实例读到。
 
 ### 3.2 启用/关闭命令（不要写入仓库或脚本中的密码）
 
@@ -210,7 +211,7 @@ ssh root@43.153.78.42 "docker exec sub2api-db-redis redis-cli -a '<redis密码>'
 
 - 服务端上线时（2026-12-17）默认是关闭：共享 Redis `openai_text_guard:config` 不存在（`EXISTS=0`），更新后功能未自动启用。
 - 2026-12-17 23:38 左右按用户要求写入 §3.1 的“1102 + gpt-6.3-astra、dry_run=false”配置用于实测；该配置在 Redis 中持久存在，无 TTL。
-- **2026-12-18 v2 触发条件收紧**：代码已改并测试（20s×10 / 30s×3、去除 peer 与半开、min_cooldown=5），需要重新构建镜像并逐台更新后生效；当前线上仍是 v1 镜像。v2 上线后当前 Redis 配置无需修改（未写 `fast` 覆盖，自动使用 v2 默认值）。回滚到 v1 镜像/代码见 `git revert` 对应提交；无迁移、无 wire/前端/DB 变更；Redis 键可 `DEL` 或等 TTL。
+- **2026-12-18 v2 触发条件收紧**：代码提交 `7e0d69a46cd4`，已构建镜像并逐台更新五台服务器；共享 Redis 配置已由“1102 + gpt-6.3-astra allowlist”改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}`（全量 OpenAI 文本账号、真实暂停）。回滚到 v1 镜像/代码见 `git revert` 对应提交；无迁移、无 wire/前端/DB 变更；Redis 键可 `DEL` 或等 TTL。
 
 ---
 
@@ -324,14 +325,22 @@ GOFLAGS=-mod=mod GOPROXY=off go test ./internal/service/ -run 'OpenAITextGuard|I
 
 ---
 
-## 7. 部署与当前状态记录（2026-12-17）
+## 7. 部署与当前状态记录（2026-12-17 v1 / 2026-12-18 v2）
+
+**2026-12-17 v1 首次上线**
 
 - 本地验证：`go build ./...`、`go vet`、`go test ./internal/repository/ ./internal/service/`（含 `-tags=unit`）通过；独立 Compose（临时 PostgreSQL 18 / Redis 8）启动通过，容器 `healthy`、`/health` 返回 `{"status":"ok"}`、`/healthy` HTTP 200、首页 HTTP 200，验证后清理。
 - 提交：`100cfb5bf613`（`feat(openai): add fast text-model rate-limit guard with account cooldown`），以及对应的文档提交（本文档）。
 - 镜像：Tag `xj4007/sub2api:dev-main-100cfb5bf613-20261217T145534Z`，Digest `sha256:25dccb12d005626d72e1d828b68065036a13a0c9f699e958113f1d4c4c209044`。
 - 五台业务服务器（App-2 `43.173.102.239`、App-11 `154.21.198.41`、App-12 `107.149.99.122`、App-13 `104.233.150.24`、App-14 `186.244.211.15`）已逐台更新并核对：`running/healthy`、重启 0、镜像 ID/Digest 一致、本机与公网 `/health` 200、`/healthy` 200；未操作数据库服务器、未覆盖 `.env`/`data/config.yaml`。
-- 当前 Redis 配置：见 §3.1 的“1102 + gpt-6.3-astra、`dry_run=false`”。更新完成时该键原本不存在，是之后按用户要求手动启用的；回滚按 §3.2。
-- **2026-12-18 v2 状态**：v2 代码改动已完成并通过本地测试，但尚未构建镜像/更新五台服务器；线上运行镜像仍为 v1（`100cfb5bf613`）。完成构建+推送+逐台更新后，再把新提交/Tag/Digest 追加到本机 `deploy/DEPLOYMENT_SUMMARY_CURRENT_CN.md`。
+- 当时 Redis 配置：`{"enabled":true,"dry_run":false,"account_allowlist":[1102],"models":{"mode":"allowlist","allow_prefixes":["gpt-6.3-astra"]}}`（仅 1102/gpt-6.3-astra；更新完成时该键原本不存在，是之后手动启用的；回滚按 §3.2）。
+
+**2026-12-18 v2 触发收紧 + 全量启用**
+
+- 提交：`7e0d69a46cd4`（`feat(openai): tighten text guard to 20s x10 / 30s x3 counts`）；本地 `go build ./...`、`go vet`、`go test ./internal/repository/ ./internal/service/`（含 `-tags=unit`）通过；独立 Compose 项目 `sub2api-local-verify-20261218` + 临时 PostgreSQL 18 / Redis 8（127.0.0.1:18094）启动本次镜像通过：容器 `running/healthy`、`/health` 返回 `{"status":"ok"}`、`/healthy` HTTP 200、首页 HTTP 200；已清理。
+- 镜像：Tag `xj4007/sub2api:dev-main-7e0d69a46cd4-20261218T024614Z`，Digest `sha256:0568b86d30d524ae04a165d581576b535ea2cac5be0b5eae7417110a79d72c04`。
+- 五台已逐台更新并核对（更新前为严格优先级调度 v1 镜像 `sha256:a842a678...`；备份 `.env`/`data/config.yaml`/旧镜像记录 → 新 Digest override → pull → 只重建 sub2api → 核对 image/id/health → 本机与公网 `/health`、`/healthy`）：App-2 backup `20261218T025224Z`、App-11 `20261218T025257Z`、App-12 `20261218T025341Z`、App-13 `20261218T025407Z`、App-14 `20261218T025440Z`；五台 `running/healthy`、重启 0、镜像 ID/Digest 新值一致、本机与公网 `/health` 200（`{"status":"ok"}`）、`/healthy` 200，无 migration/应用错误。
+- 五台全部更新完成后，共享 Redis `openai_text_guard:config` 设为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}` 并回读确认，全部已启用 OpenAI 文本模型账号生效（默认冷却 15 分钟 + 退避）。
 - 部署详细记录（固定 Digest、备份时间）在构建机本地 `deploy/DEPLOYMENT_SUMMARY_CURRENT_CN.md`（不提交 Git）。
 
 ---
@@ -340,7 +349,7 @@ GOFLAGS=-mod=mod GOPROXY=off go test ./internal/service/ -run 'OpenAITextGuard|I
 
 - v2 是请求级绝对计数触发（lookback 窗口内 20s×10 / 30s×3），不是 5 分钟桶检测；没有会话级逃逸（个别慢会话单独迁走）。
 - 计数窗口是滑动 lookback（默认 10 分钟）而非“自上次暂停以来累计”；窗口大小可调 `lookback_seconds`。
-- 并发 cooled 上限（`max_concurrent_cooled_per_model=2`）是**同模型全局**，不是同组；首轮灰度必须用 `account_allowlist` 限制（当前只放 1102），全量前按 group 检查承接余量。
+- 并发 cooled 上限（`max_concurrent_cooled_per_model=2`）是**同模型全局**，不是同组；2026-12-18 已按要求放开到全部 OpenAI 文本模型账号（无 `account_allowlist`），需持续关注 group 5/12 等分组承接余量；若需要灰度可加回 `account_allowlist`。
 - 不区分同模型 global 慢 vs 单账号慢：v2 不使用 peer 相对比较，若上游整体变慢，多个账号可能分别达到 20s/30s 计数（并发 cooled 上限最多同时冷却 2 个/模型）。连续冷却计数另有 30 分钟健康重置。
 - `models.mode=text_default` 本质是黑名单：新非文本模型（长尾 audio/realtime 等）需加入 `deny_prefixes`；生产推广建议 allowlist。
 - 429 快速通道对 OAuth 不生效（保留 2 分钟自愈）；TTFT 通道不排除 OAuth。若将来希望 OAuth 也走 429 通道，必须重新评估同账号重试语义，不要直接删 `isOpenAIOAuthAccount` 跳过。
