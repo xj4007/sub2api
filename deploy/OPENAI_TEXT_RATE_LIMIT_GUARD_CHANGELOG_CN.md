@@ -2,13 +2,13 @@
 
 本文档记录 Sub2API 当前“OpenAI 文本模型限流守卫”二开功能涉及的文件、配置、运行逻辑、Redis 键、上线记录和多人/上游合并时的冲突处理方法。
 
-文档适用范围：2026-12-17 v1（`100cfb5bf613`）→ 2026-12-18 v2（`7e0d69a46cd4`，已上线）→ 2026-12-18 晚 v3（当前代码，未部署）。v3 按用户要求废除 20 秒规则：lookback 窗口内首字 ≥30 秒（或失败/超时）样本累计 ≥8 次即暂停，窗口保持 10 分钟；冷却默认 5 分钟、退避封顶 10 分钟；新增“最低可用账号保护”并过滤 4xx/5xx 的 bad 样本。设计演进和红队评审原文在 `docs/changes/2026-12-16-openai-text-rate-limit-analysis/`（该目录被 `.gitignore` 的 `docs/*` 忽略，只保存在本机构建机）；本文档是可随仓库维护的说明。不要把本文档中的本地测试端口、临时环境变量或 Redis 密码当作生产配置。
+文档适用范围：2026-12-17 v1（`100cfb5bf613`）→ 2026-12-18 v2（`7e0d69a46cd4`，已上线）→ 2026-12-18 晚 v3（当前已上线）。v3 按用户要求废除 20 秒规则：lookback 窗口内首字 ≥30 秒（或失败/超时）样本累计 ≥8 次即暂停，窗口保持 10 分钟；冷却默认 5 分钟、退避封顶 10 分钟；新增“最低可用账号保护”并过滤 4xx/5xx 的 bad 样本。设计演进和红队评审原文在 `docs/changes/2026-12-16-openai-text-rate-limit-analysis/`（该目录被 `.gitignore` 的 `docs/*` 忽略，只保存在本机构建机）；本文档是可随仓库维护的说明。不要把本文档中的本地测试端口、临时环境变量或 Redis 密码当作生产配置。
 
 变更历史：
 
 - **2026-12-17 v1**：双信号触发（429 + 首字延迟，5 条中 3 条 ≥10s 且 ≥3×健康 peer / 连续 3 条 ≥30s），15 分钟冷却 + 退避，半开期敏感阈值。已上线五台业务服务器。
 - **2026-12-18 v2**：按用户要求收紧首字条件为：lookback 窗口内 **≥20s 计数 ≥10 次** 或 **≥30s（含失败/超时）计数 ≥3 次**立即暂停；移除 peer 相对比较、移除半开敏感阈值与半开配置；冷却最小值从 10 分钟降为 5 分钟（可配 5 或 15；退避默认保留）。已构建镜像并逐台更新五台服务器；**同时按用户要求把共享 Redis `openai_text_guard:config` 改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}`，对所有已启用 OpenAI 文本模型账号生效**（默认冷却仍为 15 分钟 + 退避，未设置 `cooldown_minutes` 覆盖）。
-- **2026-12-18 晚 v3（当前代码，未部署）**：**废除 20s×10 规则**；改为 lookback **10 分钟**窗口内首字 **≥30s（或失败/超时）累计 ≥8 次** → 暂停；冷却默认改 **5 分钟**（退避 5→10，10 封顶，`max_cooldown_minutes=10`）；新增 `min_available_accounts_per_model=2` 最低可用账号保护（冷却前该模型可调度数-1<2 就跳过，不再冷却，等待已冷却账号恢复）；4xx/5xx 上游响应不再计入 `bad` 样本。
+- **2026-12-18 晚 v3（当前已上线）**：**废除 20s×10 规则**；改为 lookback **10 分钟**窗口内首字 **≥30s（或失败/超时）累计 ≥8 次** → 暂停；冷却默认改 **5 分钟**（退避 5→10，10 封顶，`max_cooldown_minutes=10`）；新增 `min_available_accounts_per_model=2` 最低可用账号保护（冷却前该模型可调度数-1<2 就跳过，不再冷却，等待已冷却账号恢复）；4xx/5xx 上游响应不再计入 `bad` 样本。
 
 ---
 
@@ -383,7 +383,7 @@ docker exec -i sub2api-db-postgres psql -U sub2api -d sub2api -c \
 
 ---
 
-## 10. 2026-12-18 晚 v3 调整记录（代码已改，未部署）
+## 10. 2026-12-18 晚 v3 调整记录（已上线）
 
 - 触发：**废除 20s×10 规则**；**lookback 10 分钟窗口内首字 ≥30s（或失败/超时）累计 ≥8 次** → 暂停（`fast.ttft30_count=8`, `fast.lookback_seconds=600`）。3 分钟窗口回放最高只有 6 次，达不到 8 次，所以最终用户选择 10 分钟×8 次。
 - 冷却：默认 **5 分钟**；退避 5→10（`max_cooldown_minutes=10`）。用户要求 5–10 分钟衔接。
@@ -391,4 +391,5 @@ docker exec -i sub2api-db-postgres psql -U sub2api -d sub2api -c \
 - 新增 **4xx/5xx 上游错误过滤**：`openAITextGuardShouldCountFailure` 对 `UpstreamFailoverError.StatusCode` 400–599 返回 false，不进入 TTFT 的 `bad` 样本（429 另走快速通道），防止错误响应把最后两个兜底账号计入。
 - 代码：`openai_text_ratelimit_guard.go` 增加 `min_available_accounts_per_model` 字段、`openAITextGuardSchedulableCounter` 可选接口、`trip` 里的可用数检查和 `openAITextGuardShouldCountFailure`；新增 repository 方法 `accountRepository.CountOpenAITextGuardSchedulableAccounts`（`account_repo_openai_text_guard_availability.go`，通过 `ListSchedulableByPlatforms` + IsModelSupported + IsSchedulableForModelWithContext）；`openai_account_scheduler.go` 的 `ReportOpenAIAccountScheduleResult` 失败分支加过滤条件。
 - 默认 `min_available_accounts_per_model=2`；`max_concurrent_cooled_per_model=2` 保留。无数据库 schema 变更。
-- 回放 v3：detection-only 112 次总触发、1102 72 次；生产模拟 1102 在 12-16 3 次（13:50:18 5m、14:16:23 10m、14:42:40 10m），00:00–09:00 健康基线不触发；事故窗口命中 3 次。`go build ./...`、`go vet`、`go test ./internal/repository/ ./internal/service/` 待本机完整回归（见提交说明）。
+- 回放 v3：detection-only 112 次总触发、1102 72 次；生产模拟 1102 在 12-16 3 次（13:50:18 5m、14:16:23 10m、14:42:40 10m），00:00–09:00 健康基线不触发；事故窗口命中 3 次。`go build ./...`、`go vet`、`go test ./internal/repository/ ./internal/service/` 全量通过。
+- 2026-12-18 晚已上线：镜像 Tag `xj4007/sub2api:dev-main-a9fbc05ab313-20261218T130133Z`，Digest `sha256:68eaa2e62366fafa467908807346d792f21a47fa136cb97c9ba6853fc27ec05c`；五台逐台备份更新并核对 `running/healthy`、restart 0、`/health` 200、`/healthy` 200；`openai_text_guard:config` 未改（无 fast/cooldown 覆盖，自动使用 v3 默认值）。同镜像也启用了 `openai_cache_guard:config` 缓存守卫。

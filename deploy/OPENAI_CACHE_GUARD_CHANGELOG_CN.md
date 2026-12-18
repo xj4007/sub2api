@@ -2,7 +2,7 @@
 
 本文档记录 2026-12-18 新增的“OpenAI 缓存命中守卫”功能：按同一 session 前 10 次请求累计缓存命中率低于 80% 时，自动把 OpenAI 账号置为不可调度（`accounts.schedulable=false`），需要人工验证后手动开启。
 
-> 当前状态：代码已实现并通过本地测试，**尚未构建镜像、尚未更新服务器、未启用线上配置**（`openai_cache_guard:config` 默认不存在 = 关闭）。本文档与代码一起提交，部署/启用记录之后再补。
+> 当前状态：**2026-12-18 晚已随 `a9fbc05ab` 镜像上线五台业务服务器并已启用**。镜像 Tag `xj4007/sub2api:dev-main-a9fbc05ab313-20261218T130133Z`，Digest `sha256:68eaa2e62366fafa467908807346d792f21a47fa136cb97c9ba6853fc27ec05c`；共享 Redis `openai_cache_guard:config` 已设置为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"ignore_zero_cache_user_agent_prefixes":["AsyncOpenAI/Python"],"session_ttl_seconds":86400}`。
 
 ## 1. 需求与判定口径
 
@@ -79,7 +79,8 @@
 - `go vet ./internal/service/ ./internal/repository/`
 - `go test ./internal/repository/ ./internal/service/ -count=1`
 - 针对本功能：`go test ./internal/repository/ -run 'OpenAICacheGuard' -count=1`；`go test ./internal/service/ -run 'OpenAICacheGuard|ObserveOpenAICacheGuard' -count=1`
-- 尚未做镜像构建/线上验证；部署后建议先 dry-run 观察。
+- 2026-12-18 晚已完成本次镜像构建、隔离 Compose 验证、Docker Hub 推送与五台更新（`a9fbc05ab313` 同一次镜像包含缓存守卫与首字 v3）；启用后直接 `dry_run=false`（用户选择）。
+- 部署记录见 `deploy/DEPLOYMENT_SUMMARY_CURRENT_CN.md`。
 
 ## 7. 已知限制/待确认
 
