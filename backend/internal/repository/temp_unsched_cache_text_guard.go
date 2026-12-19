@@ -191,9 +191,11 @@ func (c *tempUnschedCache) ListOpenAITextGuardSamples(ctx context.Context, accou
 		return nil, nil
 	}
 	key := openAITextGuardSamplesKey(accountID, openAITextGuardModelToken(modelKey))
-	members, err := c.rdb.ZRangeByScore(ctx, key, &redis.ZRangeBy{
-		Min: strconv.FormatInt(sinceMs, 10),
-		Max: "+inf",
+	members, err := c.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{
+		Key:     key,
+		Start:   strconv.FormatInt(sinceMs, 10),
+		Stop:    "+inf",
+		ByScore: true,
 	}).Result()
 	if err != nil {
 		return nil, err
