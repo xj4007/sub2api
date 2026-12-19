@@ -498,6 +498,10 @@ type OpenAIGatewayService struct {
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
+	// OpenAI 严格优先级调度 v2：主动探测的本机节流（多实例去重另由 Redis 锁负责）。
+	openaiPriorityProbeThrottleMu sync.Mutex
+	openaiPriorityProbeThrottle   map[string]int64
+
 	openaiWSFallbackUntil               sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockUntil      sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockLocks      sync.Map // key: int64(accountID), value: *sync.Mutex

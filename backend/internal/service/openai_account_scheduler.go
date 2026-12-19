@@ -448,6 +448,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	defer func() {
 		decision.LatencyMs = time.Since(start).Milliseconds()
 		s.metrics.recordSelect(decision)
+		if s != nil && s.service != nil {
+			s.service.recordOpenAIPrioritySchedulerStats(ctx, req, decision)
+		}
 	}()
 
 	selection, attempted, err := s.attemptPreviousResponseLayer(ctx, req, &decision)
@@ -1523,10 +1526,18 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 
 	// 严格优先级调度：只保留当前可调度的最高 priority 档账号；最高档全部不可调度
 	//（含模型级限流/临时停调/停用/不支持模型等）时，下一档自然成为新的最高档。
+	// 粘性上限（30 分钟）到期且最高档通过主动探测时，第二返回值表示本次允许迁移，
+	// 清掉本次请求的旧粘性字段，避免评分/加权回退/sticky fallback 再选回旧账号。
 	if s.service.openAIStrictPrioritySchedulingActive(ctx, req) {
-		filtered = s.service.filterOpenAIStrictPriorityTier(ctx, req, filtered)
+		var stickyMigrated bool
+		filtered, stickyMigrated = s.service.filterOpenAIStrictPriorityTier(ctx, req, filtered)
 		if len(filtered) == 0 {
 			return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary("priority_tier_unavailable"))
+		}
+		if stickyMigrated {
+			req.StickyWeighted = false
+			req.StickyAccountID = 0
+			req.StickyPreviousAccountID = 0
 		}
 	}
 
