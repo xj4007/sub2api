@@ -482,3 +482,34 @@ node --check /tmp/mi-check.js
 - 第二轮分组实测（23:57–00:03，`reasoning_effort=low`）：分组 21/26/28 指纹全部一致（0.9935 / 0.956 / 0.99995）；糖果题 21 通过、26 未在 8000 token 内给出答案、28 未在上限内给出答案；鹈鹕图三组均未在 16000 token 内得到完整 SVG，页面显示「未完成」。
 - 公开快照 `groups[]` 含固定板块 + 21/26/28 三个分组；生产页面 jsdom 渲染 4 个分区、无错误。
 - DSH 任务提示词已增加 `group_tests_performed` 与 `reports/latest-group.json`。
+
+
+## 20. 放大分组测试上限、SSH 重试与一次脚本事故（2026-12-21 00:2x–00:4x）
+
+### 20.1 用户决定
+
+- 分组测试上限放大，目标是“只要能生成图”：糖果题 `GROUP_CANDY_MAX_TOKENS=32000`、鹈鹕图 `GROUP_PELICAN_MAX_TOKENS=64000`；单次总时限 1200s / 2400s；流式字节上限 64 MiB。OpenAI 固定板块上限不变（2400 / 16000）。
+- 停调逻辑不改：1122 的停调是用户手动清理，逻辑正确。
+- SSH 偶发不可达只能靠重试。
+
+### 20.2 SSH 通道修正与重试
+
+- `degrade_guard_client.json` 之前把 App-12/13 写成端口 22（实际为 23353 / 61093），这两台从未成为 guard 通道；已改为正确端口，并新增 App-11（10265，密码文件 `db-ssh-app11.pass`，600）。现在 5 台都是通道。
+- `guard_api_call` 与公开快照上报：整轮重试 `SSH_MAX_ROUNDS=3`（间隔 2s），并加 SSH ControlMaster 复用连接（`/tmp/sub2api-degrade-check-ssh-mux`，ControlPersist 120s），减少新建连接数。
+
+### 20.3 脚本事故与恢复（如实记录）
+
+- 00:23 左右我在给 `check.py` 打“SSH 重试”补丁时，替换模式误命中 `guard_api_call` 内的循环，删掉了脚本中段（`main`、`classify`、`run_detection`、`guard_report_for_result`、快照构建等）。00:25 的 DSH 定时任务因此失败（`NameError: name 'main' is not defined`）。
+- 00:31 从 `/tmp/check.py.bak-20261220-groups` 恢复，并逐段重放分组改动（常量/查询、chat 传输与分组指纹、扩展测试通用化、报告构建、按分组状态与快照、分组后台子进程、SSH 重试），每段校验函数完整性与编译；全部假数据单测通过后，00:31 真实运行验证（指纹 + 含分组的快照上报成功）。
+- 经验：对该脚本做大段替换前先备份；替换循环时用唯一锚点并校验 `s.count(old) == 1`，替换后检查函数清单。
+
+### 20.4 放大上限后的实测（00:33–00:40）
+
+| 分组 / 账号 | 指纹 | 糖果题 | 鹈鹕图 |
+|---|---|---|---|
+| 21 DeepSeek官转1折 / 1067 opencode-go | 特征一致 0.9998 | 通过 21（8864 token，137s） | 已生成（17499 token，172s，SVG 8512 字节） |
+| 28 MiniMax官转 / 1116 小浣熊 | 特征一致 1.0 | 通过 21（9908 token，153s） | 已生成（40051 token，442s，SVG 24353 字节） |
+| 26 DeepSeek官Key7折 / 1013 官方（单独验证） | — | — | 已生成（22067 token，397s，SVG 8301 字节） |
+
+- 公开快照（00:40:41）：固定板块 + 21 + 28，各分组糖果题通过、鹈鹕图均有 SVG。
+- 成本提示：MiniMax 鹈鹕图单次约 4 万 token；分组测试每「分组 × 型号」每小时最多一次。
