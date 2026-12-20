@@ -445,3 +445,40 @@ node --check /tmp/mi-check.js
 - 验证：1123 / `gpt-6.3-astra` 流式鹈鹕图 466.6 秒完成，输出 10939 tokens，清洗后 SVG 27382 字节。
 - 本地 `reports/raw/<run>/extra-*.json` 新增 `_local.account_id / account_name / upstream_host / request_model`，仅用于排查，不进入 stdout、`latest-extra.json` 或公开快照。
 - 重试（3 次）+ 短请求探测 + `report_unreachable` 停调逻辑保持不变，作为真正不可达时的兜底。
+
+
+## 19. 其他分组按请求检测（2026-12-20 晚间）
+
+### 19.1 用户选择
+
+- 频率与显示：每个「分组 × 型号」有人请求时最多每 **60 分钟**测一次；分组最近 **30 分钟**内有人请求才显示，否则隐藏。
+- OpenAI 固定板块：保持现状（检测全部 OpenAI 流量），标题显示组 5 的名称 `Codex(95%以上缓存)`（每次从数据库读取，改名自动跟随）。
+- 可见范围：所有有人请求的分组都显示（不需要登录态）。
+- 非 OpenAI 的糖果题/鹈鹕图 token 上限放大（糖果 8000 / 鹈鹕 16000）。
+- **其他分组不停调**：不调用 guard，指纹不符、答案错、请求失败都只展示。
+
+### 19.2 实现
+
+- 脚本：新增 `query_group_activity`、`safe_group_activity`、`select_group_pairs`、`run_group_fingerprint`（Dubias CLI `-a cc`）、`_chat_endpoint` / `_read_chat_stream` / `_request_chat_once` / `request_chat_test`（chat completions 流式）；公开状态改为按分组 `{"groups": {gid: {name, platform, fixed, history, latest, extras, last_run, last_request_at}}}`，旧格式自动迁移到组 5。
+- 后台子进程 `--only-group-tests`（`reports/group-tests.lock` 防重叠、`reports/public-state.lock` 串行状态更新），不阻塞 10 分钟指纹任务。
+- 快照：`groups[]`（`id` / `name` / `platform` / `fixed` / `last_request_at` / `models` / `history`），`group_visible_minutes`；顶层 `models` / `history` 保留为固定分组，兼容旧页面。
+- 后端：`ModelIntegrityGroup` 白名单（分组 ≤ 20、每组型号 ≤ 32、每型号历史 ≤ 200），总数只统计固定分组；型号未带平台时继承分组平台。
+- 页面：按分组分区渲染（固定板块带汇总栏，其他板块标注「有人请求时才检测 · 仅展示 · 不停调」和最近请求时间），旧快照回退为单个 OpenAI 板块；扩展卡片状态「未完成」。
+- 指纹申报型号对应（实测）：`deepseek-flash`→`deepseek-v4.1-flash-1214`（中转 99.9% / 官方 96.4%）、`kimi-k3.1-pro`→`kimi-k3.1-pro`（约 50%）、`minimax-m4`→`minimax-m4`（99.99%）；不在指纹库的型号显示「不在指纹库」。
+- 当前只探测 `api_protocol=chat_completions`（或空）的账号；Anthropic/Gemini 原生协议分组暂不支持。
+
+### 19.3 实测与已知限制
+
+- 首轮（22:46）：分组 21/26/28 指纹全部一致；糖果题 21、26、28 分别 pass(21) / fail(8000 token 用尽) / pass(21)；鹈鹕图均未得到完整 SVG。
+- 根因：默认推理强度下，推理模型把 token 额度全部用在思考上（官方 DeepSeek 16000 token 全部是 `reasoning_content`，无正文）。
+- 调整：分组测试使用 `reasoning_effort=low`（上游 400 时自动去掉）；流式字节上限 4 MiB → 32 MiB；输出被截断时显示「未在上限内给出答案 / 未生成完整 SVG」（unknown），不判不通过。
+- 低强度实测：中转 DeepSeek 糖果题 21（35.6s）/ 鹈鹕图成功（39.1s）；官方 DeepSeek 糖果题 21（286.8s）/ 鹈鹕图仍超 16000；MiniMax 中转糖果题与鹈鹕图均超上限（约 250s 被上游截断）。
+- 已知限制：官方 DeepSeek 鹈鹕图、MiniMax 鹈鹕图在 16000 token 内通常拿不到完整 SVG，页面会如实显示「未在上限内生成完整 SVG」；如需提高成功率需再放大上限（成本随之增加）。
+
+### 19.4 部署
+
+- 提交：`4a0c6d7807c0a0cb7d15b1ec466c11cb6cc08bce`（分组板块）、`656c42384dc2`（未完成状态文案）。
+- 镜像 Tag：`dev-main-656c42384dc2-20261220T154704Z`；Digest `sha256:066579feb490031c0a5c858661c119820b84d77e549507000bc179e5fb3d91ef`；五台 backup `20261221T000211Z / 000227Z / 000305Z / 000323Z / 000348Z`（前一版 `4a0c6d7807c0` Digest `sha256:b3eb2ce9…`，backup `20261220T151030Z / 151046Z / 151122Z / 151138Z / 151203Z`）。
+- 第二轮分组实测（23:57–00:03，`reasoning_effort=low`）：分组 21/26/28 指纹全部一致（0.9935 / 0.956 / 0.99995）；糖果题 21 通过、26 未在 8000 token 内给出答案、28 未在上限内给出答案；鹈鹕图三组均未在 16000 token 内得到完整 SVG，页面显示「未完成」。
+- 公开快照 `groups[]` 含固定板块 + 21/26/28 三个分组；生产页面 jsdom 渲染 4 个分区、无错误。
+- DSH 任务提示词已增加 `group_tests_performed` 与 `reports/latest-group.json`。
