@@ -108,8 +108,8 @@ check.py (DSH 定时任务, 每 5 分钟)
 
 - **Redis key**：`model_integrity:snapshot`（String，JSON）
 - **TTL**：8 天（每次上报刷新）
-- **历史点**：内嵌在快照的 `history` 字段中，按型号分组，最多 96 个点（24h × 每 15 分钟）
-- **本地历史文件**：`/opt/sub2api-degrade-check/reports/public-history.json`（脚本侧持久化，重启不丢）
+- **历史点**：内嵌在快照的 `history` 字段中，按型号分组，最多 200 个点（24h 内只记录真实检测，无检测的轮次不产生点）
+- **本地状态文件**：`/opt/sub2api-degrade-check/reports/public-history.json`（`{"history": {...}, "latest": {...}}`，脚本侧持久化，重启不丢）
 - **无数据库表、无 migration**
 
 ## 6. 后续扩展
@@ -215,3 +215,93 @@ python3 /opt/sub2api-degrade-check/check.py
 
 - 空闲抽检实测：`python3 check.py --force-idle-scan --window-minutes 1 --models gpt-6.2-sol` → `idle_pairs=3 tested=3 duration=47s`，3 个账号全部 `expected`、guard `noop`，公开快照 gpt-6.2-sol 的 `origin=idle`、账号池 3/3 符合。
 - DSH 任务提示词已同步为第 9 节版本。
+
+
+## 14. 与上游 main 合并的冲突处理指南
+
+本功能是二开功能，改到了上游也会改的文件（wire、router、handler 注册、设置校验、前端 embedded-url 等）。**每次 `git merge origin/main` 后即使没有 Git 冲突，也必须按本节逐项检查**；有冲突时按“上游最新逻辑为基础 + 重新接入本功能”的原则处理，不要整段选任一方。
+
+### 14.1 本功能涉及的提交（dev-main，均在 cbf6e002f 之后）
+
+```text
+074d48d09 feat(openai): add model integrity public page for fingerprint detection results
+1009c2e72 docs: record model integrity page rollout
+fac9d81f2 docs: add updated DSH task prompt for model integrity page
+54e22531b docs: note custom menu cache behavior
+cd6a3d9b3 fix(openai): fix duplicate top declaration in model integrity page script
+c2be23ca3 docs: record model integrity page JS hotfix
+e50a91991 feat(openai): refine model integrity page (public models only, real detections only)
+c41aee05d feat(openai): show detection trigger (live traffic / scheduled / recheck) in timeline tooltip
+fd51b14b2 feat(openai): show detection trigger on model card and neutral empty-state wording
+8aced3215 docs: record model integrity page refinements and deployments
+```
+
+### 14.2 新增文件（一般无冲突，冲突时保留本功能文件）
+
+```text
+backend/internal/service/model_integrity_service.go
+backend/internal/service/model_integrity_service_test.go
+backend/internal/repository/temp_unsched_cache_model_integrity.go
+backend/internal/handler/model_integrity_handler.go
+backend/internal/server/routes/model_integrity.go
+backend/internal/server/embed_model_integrity.go
+backend/internal/server/static/model-integrity.html
+deploy/MODEL_INTEGRITY_PAGE_CHANGELOG_CN.md
+```
+
+### 14.3 修改过的上游文件（冲突重点）
+
+| 文件 | 本功能改动（必须保留） | 冲突处理 |
+|---|---|---|
+| `backend/internal/service/wire.go` | 新增 `ProvideModelIntegrityService(tempUnschedCache TempUnschedCache) *ModelIntegrityService`（紧跟 `ProvideRateLimitService` 后）；`ProviderSet` 里加 `ProvideModelIntegrityService,`（紧跟 `ProvideRateLimitService,`） | 保留上游的 ProviderSet 条目，把这两个也加回去；确认 `tempUnschedCache.(modelIntegrityStore)` 类型断言仍是 `TempUnschedCache` 的可选扩展 |
+| `backend/internal/handler/wire.go` | `ProvideHandlers` 参数在 `batchImageHandler` 后加 `modelIntegrityHandler *ModelIntegrityHandler`；返回值加 `ModelIntegrity: modelIntegrityHandler`；新增 `ProvideModelIntegrityHandler(svc *service.ModelIntegrityService) *ModelIntegrityHandler`；`ProviderSet` 加 `ProvideModelIntegrityHandler,` | 上游若改了 `ProvideHandlers` 参数列表/顺序：把参数插到原 `batchImageHandler` 后并同步改 `wire_gen.go` 的调用；`ProvideModelIntegrityHandler` 必须保留 |
+| `backend/cmd/server/wire_gen.go` | ① `rateLimitService := ...` 后加 `modelIntegrityService := service.ProvideModelIntegrityService(tempUnschedCache)`；② `handlers := handler.ProvideHandlers(...)` 前加 `modelIntegrityHandler := handler.ProvideModelIntegrityHandler(modelIntegrityService)` 并把 `modelIntegrityHandler` 插到参数里 `batchImageHandler` 后 | 该文件是 Wire 生成文件。能从 `wire.go` 重新生成就重新生成；不能生成就按上面两处手工补齐（缺一行会编译失败）。不要留过期参数 |
+| `backend/internal/handler/handler.go` | `Handlers` struct 的 `BatchImage *BatchImageHandler` 后加 `ModelIntegrity *ModelIntegrityHandler` | 保留上游新增字段，再加 `ModelIntegrity` |
+| `backend/internal/server/router.go` | ① `routes.RegisterOpenAIDegradeGuardRoutes(v1, h)` 后加 `routes.RegisterModelIntegrityRoutes(r, v1, h)`；② `handler.RegisterPageRoutes(...)` 后加注入块：`if h.ModelIntegrity != nil && h.Admin != nil && h.Admin.Account != nil { h.ModelIntegrity.SetTokenGetter(func(c *gin.Context) string { return h.Admin.Account.OpenAIDegradeGuardAPIToken(c) }); h.ModelIntegrity.SetPageHTML(modelIntegrityPageHTML) }` | 保留上游全部路由；这两处任何一处丢了页面/接口就 404 或空页面；`modelIntegrityPageHTML` 在 `backend/internal/server/embed_model_integrity.go` |
+| `backend/internal/service/openai_degrade_guard.go` | 文件末尾加导出方法 `func (s *RateLimitService) OpenAIDegradeGuardAPIToken(ctx context.Context) string { return s.openAIDegradeGuardSettings(ctx).APIToken }` | 上游若重构 degrade guard 配置，方法要跟着改到新的 config 读取方式，但必须保留导出 |
+| `backend/internal/handler/admin/account_handler.go` | `SetOpenCodeGoUsageService` 后加 `func (h *AccountHandler) OpenAIDegradeGuardAPIToken(c *gin.Context) string`（转调 `h.rateLimitService.OpenAIDegradeGuardAPIToken`） | 保留上下游 handler 方法；缺了 `router.go` 的 tokenGetter 会为空 → 内部上报 403 |
+| `backend/internal/handler/admin/setting_handler_update.go` | 自定义菜单 URL 校验里 `md:` 分支后、原 `else` 前加 `else if strings.HasPrefix(urlTrimmed, "/")` 分支（只校验长度上限） | 保留上游新增校验，同时保留相对路径分支，否则 `/model-integrity` 菜单 URL 保存报 "must be an absolute http(s) URL" |
+| `backend/internal/web/embed_on.go` | `shouldBypassEmbeddedFrontend(path)` 的 `strings.HasPrefix(trimmed, "/api/") \|\|` 后加 `trimmed == "/model-integrity" \|\|` | 上游改该函数时把这一项加回，否则 `/model-integrity` 被 SPA 前端接管返回 404 |
+| `frontend/src/utils/embedded-url.ts` | `buildEmbeddedUrl` 在 `if (!baseUrl) return baseUrl` 后加 `if (baseUrl.startsWith('/')) { ... new URL(baseUrl, window.location.origin) ... theme/lang/ui_mode ... return url.toString() }` 分支（不拼 user_id/token） | 保留上游对绝对 URL 的参数拼接；相对路径分支必须在 `new URL(baseUrl)` 之前，且不能给相对路径拼 token |
+| `frontend/src/views/user/CustomPageView.vue` | `isValidUrl` 返回值加 `\|\| url.startsWith('/')` | 保留上游判断，只加这一个条件 |
+
+### 14.4 合并后必须存在的符号 / 行为
+
+```text
+ModelIntegrityService / NewModelIntegrityService
+normalizeAndValidateSnapshot
+ModelIntegrityHandler / NewModelIntegrityHandler / SetTokenGetter / SetPageHTML
+modelIntegrityPageHTML
+RegisterModelIntegrityRoutes
+ProvideModelIntegrityService / ProvideModelIntegrityHandler
+OpenAIDegradeGuardAPIToken
+```
+
+- 路由：`GET /model-integrity`（同源 HTML，200）、`GET /api/v1/public/model-integrity`、`POST /api/v1/internal/model-integrity`。
+- Redis `model_integrity:snapshot` 的 schema：`model-integrity/v1`；快照字段 `idle_interval_min`、`window_hours`、`models[].origin`、`history[].origin/pool_fail/pool_error` 等。
+- `backend/internal/server/static/model-integrity.html` 的脚本能被 `node --check` 解析（用 `<script>` 抽出来）。
+- 无数据库表、无 migration；不要因合并改 schema 或 `schema_migrations`。
+- 公开页只展示 `gpt-6.3-astra` 和 `gpt-6.2-sol` 是 check.py 里的 `PUBLIC_MODELS` 过滤（服务端不做此过滤，不要把这两个名字硬编码进 Go 后端）。
+- `check.py` 不在 Git 仓库：`/opt/sub2api-degrade-check/check.py`（本地）。上游合并不会碰它；若误被覆盖，从 `/tmp/check.py.bak-20261220` 或本文档描述重新对齐。它依赖 `/opt/sub2api-degrade-check/degrade_guard_client.json` 的 same token 与 `reports/public-history.json`。
+
+### 14.5 合并后验证命令
+
+```bash
+cd backend
+go build ./...
+go test ./internal/service/ -run 'TestNormalize|TestReport|TestGetPublic|TestRedisStore|TestClamp|TestNormalizePublicState' -count=1
+go vet ./internal/service/ ./internal/handler/ ./internal/server/...
+
+cd ../frontend
+npx vitest run src/views/user/__tests__/CustomPageView.spec.ts src/utils/__tests__/embedded-url.spec.ts
+
+# 页面脚本语法检查
+python3 - <<'EOF'
+s=open('../backend/internal/server/static/model-integrity.html').read()
+i=s.index('<script>')+len('<script>'); j=s.index('</script>')
+open('/tmp/mi-check.js','w').write(s[i:j])
+EOF
+node --check /tmp/mi-check.js
+```
+
+部署验证：`curl -s -o /dev/null -w '%{http_code}' http://<server>:8080/model-integrity` 应为 200 且页面含「模型指纹智商检测」；`curl http://<server>:8080/api/v1/public/model-integrity` 返回 `models` 只有两个公开型号（有数据时）。
