@@ -619,7 +619,7 @@ body {
         + `data-time="${escHtml(p.checked_at)}" data-state="${escHtml(p.state)}" `
         + `data-verdict="${escHtml(p.verdict)}" data-top="${escHtml(p.top_model || '')}" `
         + `data-conf="${p.confidence || 0}" data-pool="${p.pool_size || 0}" data-pass="${p.pool_pass || 0}" `
-        + `data-fail="${p.pool_fail || 0}" data-error="${p.pool_error || 0}">`
+        + `data-fail="${p.pool_fail || 0}" data-error="${p.pool_error || 0}" data-origin="${escHtml(p.origin || '')}">`
         + `</div>`;
     });
 
@@ -822,6 +822,8 @@ body {
     const pass = el.dataset.pass;
     const fail = parseInt(el.dataset.fail || '0', 10);
     const errorCount = parseInt(el.dataset.error || '0', 10);
+    const origin = el.dataset.origin || '';
+    const originLabel = origin === 'active' ? '实时流量触发' : origin === 'idle' ? '定时抽检' : origin === 'recheck' ? '暂停账号复检' : '';
 
     tooltip.innerHTML = `
       <div class="tt-time">${formatTimeFull(time)}</div>
@@ -829,6 +831,7 @@ body {
       ${topModel ? `<div class="tt-row">识别: ${escHtml(topModel)}</div>` : ''}
       ${conf > 0 ? `<div class="tt-row">置信度: ${formatPercent(conf)}</div>` : ''}
       ${pool > 0 ? `<div class="tt-row">账号池: ${pass}/${pool} 符合</div>` : ''}
+      ${originLabel ? `<div class="tt-row">触发: ${originLabel}</div>` : ''}
       ${fail > 0 ? `<div class="tt-row" style="color:var(--red)">不符: ${fail}</div>` : ''}
       ${errorCount > 0 ? `<div class="tt-row" style="color:var(--yellow)">检测失败: ${errorCount}</div>` : ''}
     `;

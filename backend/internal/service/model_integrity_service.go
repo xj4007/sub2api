@@ -110,16 +110,17 @@ type ModelIntegrityModelReport struct {
 	TopModel       string                    `json:"top_model"`      // 识别首选
 	TopDisplayName string                    `json:"top_display_name,omitempty"`
 	TopFamily      string                    `json:"top_family,omitempty"`
-	Confidence     float64                   `json:"confidence"`      // 0~1
-	Calibrated     bool                      `json:"calibrated"`      // 该型号已校准
-	PoolSize       int                       `json:"pool_size"`       // 本次抽检账号池数量
-	PoolPass       int                       `json:"pool_pass"`       // 符合数量
-	PoolFail       int                       `json:"pool_fail"`       // 不符数量
-	PoolUnknown    int                       `json:"pool_unknown"`    // 证据不足数量
-	PoolError      int                       `json:"pool_error"`      // 检测失败数量
-	Held           bool                      `json:"held"`            // 是否存在被暂停调度的账号
-	UsedOutputs    int                       `json:"used_outputs"`    // 有效样本数
-	ExpectedOutput int                       `json:"expected_output"` // 期望样本数
+	Confidence     float64                   `json:"confidence"`       // 0~1
+	Calibrated     bool                      `json:"calibrated"`       // 该型号已校准
+	PoolSize       int                       `json:"pool_size"`        // 本次抽检账号池数量
+	PoolPass       int                       `json:"pool_pass"`        // 符合数量
+	PoolFail       int                       `json:"pool_fail"`        // 不符数量
+	PoolUnknown    int                       `json:"pool_unknown"`     // 证据不足数量
+	PoolError      int                       `json:"pool_error"`       // 检测失败数量
+	Held           bool                      `json:"held"`             // 是否存在被暂停调度的账号
+	Origin         string                    `json:"origin,omitempty"` // active=实时流量触发 | idle=定时抽检 | recheck=复检
+	UsedOutputs    int                       `json:"used_outputs"`     // 有效样本数
+	ExpectedOutput int                       `json:"expected_output"`  // 期望样本数
 	Candidates     []ModelIntegrityCandidate `json:"candidates,omitempty"`
 	Evidence       []ModelIntegrityEvidence  `json:"evidence,omitempty"`
 	Samples        []ModelIntegritySample    `json:"samples,omitempty"`
@@ -142,6 +143,7 @@ type ModelIntegrityHistoryPoint struct {
 	PoolPass   int     `json:"pool_pass"`
 	PoolFail   int     `json:"pool_fail"`
 	PoolError  int     `json:"pool_error"`
+	Origin     string  `json:"origin,omitempty"` // active | idle | recheck
 }
 
 // ModelIntegritySnapshot 是公开快照（聚合所有型号 + 历史）。
@@ -248,6 +250,7 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 			PoolUnknown:       clampNonNegative(m.PoolUnknown),
 			PoolError:         clampNonNegative(m.PoolError),
 			Held:              m.Held,
+			Origin:            sanitizePublicToken(m.Origin, 16),
 			UsedOutputs:       clampNonNegative(m.UsedOutputs),
 			ExpectedOutput:    clampNonNegative(m.ExpectedOutput),
 			FinishedAt:        sanitizePublicToken(m.FinishedAt, 64),
@@ -354,6 +357,7 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 				PoolPass:   clampNonNegative(p.PoolPass),
 				PoolFail:   clampNonNegative(p.PoolFail),
 				PoolError:  clampNonNegative(p.PoolError),
+				Origin:     sanitizePublicToken(p.Origin, 16),
 			})
 			if len(cleaned) >= 200 {
 				break
