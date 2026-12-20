@@ -170,3 +170,11 @@ python3 /opt/sub2api-degrade-check/check.py
 - 管理员侧边栏显示在「我的账户」区块（`visibility=user` 的项走 `personalNavItems`，不是管理菜单）；普通用户侧边栏最下方可见；点击进入 `/custom/model-integrity` → iframe 加载 `/model-integrity`。
 - 缓存注意：settings 更新只调用**当前进程**的 `SetOnUpdateCallback` → 只失效那一台的 HTMLCache。必须在其余四台各自执行一次相同的 admin settings PUT（或重启）刷新首页 HTML 内嵌的 `__APP_CONFIG__`。2026-12-20 已对 App-11~14 分别 PUT 并确认五台首页 HTML 均含菜单项。
 - 浏览器仍显示旧菜单时 Ctrl+F5 强制刷新或退出重登（public settings 是页面加载时注入的）。
+
+## 11. 热修：页面 JS SyntaxError（2026-12-20）
+
+- 现象：打开「模型指纹智商检测」一直「加载中」，控制台 `Uncaught SyntaxError: Identifier 'top' has already been declared (at model-integrity?...:757:9)`。
+- 原因：`model-integrity.html` 的 `showTooltip()` 内 `const top = el.dataset.top` 与 `let top = rect.top - ...` 同作用域重名。
+- 修复提交：`cd6a3d9b3b42` `fix(openai): fix duplicate top declaration in model integrity page script`；变量改名为 `topModel` / `topPos`，`node --check` + jsdom 渲染验证通过。
+- 镜像：Tag `dev-main-cd6a3d9b3b42-20261220T064756Z`；Digest `sha256:bc4e548e892046e142448b28a0dcbacbe3ac87f634d4e4cd561501b13953257f`。
+- 五台顺序更新（App-2 `20261220T065859Z`、App-11 `065919Z`、App-12 `065956Z`、App-13 `070016Z`、App-14 `070037Z`）：running/healthy、restarts 0、页面 JS 语法 OK。
