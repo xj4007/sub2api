@@ -156,16 +156,16 @@ python3 /opt/sub2api-degrade-check/check.py
 - 每 10 分钟对已 held 的账号模型做复检；
 - 每 10 分钟全量扫描最近 3 分钟有真实用户流量的目标账号模型（gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-sol、gpt-5.6-sol）；
 - 每 60 分钟对近 24 小时被请求过、当前可调度的 gpt-6.3-astra / gpt-6.2-sol 账号做一次定时抽检（本轮已被实时流量或复检覆盖的型号不重复检测）；
-- 每 60 分钟对每个公开型号各抽 1 个近期活跃账号执行糖果题与鹈鹕图（SVG 动画）；糖果题答案必须为 21，鹈鹕图由用户自行判断；答案与绘图仅展示、不停调；请求 4xx/5xx 最多重试到 3 次，3 次都失败且短请求也无法响应时，上报 report_unreachable 暂停该账号所有受监测型号的调度（受最低可用账号保护）并每 10 分钟复检；
+- 每 60 分钟由主脚本在**后台子进程**启动糖果题与鹈鹕图（SVG 动画），每个公开型号各抽 1 个近期活跃账号；糖果题答案必须为 21，鹈鹕图由用户自行判断；答案与绘图仅展示、不停调；请求 4xx/5xx 最多重试到 3 次，3 次都失败且短请求也无法响应时，上报 report_unreachable 暂停该账号所有受监测型号的调度（受最低可用账号保护）并每 10 分钟复检；扩展结果在 /opt/sub2api-degrade-check/reports/latest-extra.json（后台运行，不阻塞指纹检测）；
 - 直连账号上游用 Dubias CLI 做指纹检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）；
 - 有检测结果的轮次把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity）；
 - 自动清理 12 小时以前的原始报告、摘要和公开历史数据。
 报告在 /opt/sub2api-degrade-check/reports/latest.json。
 
 读取脚本 stdout JSON，用中文简洁汇报：
-1. 本轮 scan_performed、idle_scan_performed、extra_tests_performed、active_pairs、idle_pairs、recheck_pairs、tested_pairs；
+1. 本轮 scan_performed、idle_scan_performed、extra_tests_performed（true 表示已启动后台扩展测试，结果见 reports/latest-extra.json）、active_pairs、idle_pairs、recheck_pairs、tested_pairs；
 2. 每个指纹结果：账号 ID/名称、目标模型、candidate_origin（initial=实时流量、idle=定时抽检、recheck=复检）、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
-3. 每个扩展结果：型号、candy/pelican、state、summary、answer（糖果题）、attempts、held、耗时；不要在汇报中粘贴完整 SVG；
+3. 若本轮 extra_tests_performed=true，可读取 /opt/sub2api-degrade-check/reports/latest-extra.json 简要汇报扩展结果（型号、candy/pelican、state、answer、attempts、held）；不要粘贴完整 SVG；
 4. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 或 [extra-tests] 失败信息，也一并说明。
 不要自行重发检测请求；不要直接修改数据库、sub2api 配置或本任务；不要打印/记录 API Key、api_token 或 SSH 密码。
 ```
@@ -400,3 +400,27 @@ node --check /tmp/mi-check.js
 - 镜像 Tag：`dev-main-f308875717d8-20261220T120856Z`；Digest：`sha256:228f03c141f7159b291c0841269091203a8b599a2305145242568a2ac1903189`。
 - 五台逐台更新成功：App-2 backup `20261220T122127Z`、App-11 `122143Z`、App-12 `122211Z`、App-13 `122225Z`、App-14 `122244Z`；均 running/healthy、restarts 0。
 - DSH 任务提示词与本地 `/opt/sub2api-degrade-check/README.md` 已同步。
+
+
+## 17. 扩展测试后台化与首轮真实失败路径（2026-12-20 20:5x）
+
+### 17.1 为什么改成后台子进程
+
+重试 3 次 + 短请求探测在单个上游挂起时最长约 20–25 分钟。首轮真实执行（20:25）耗时 1533 秒，阻塞了 10 分钟一次的指纹检测与 held 复检。改为：
+
+- 主脚本到点只负责 `spawn_extra_tests_child()`（`start_new_session=True`，日志 `reports/extra-tests.log`）并立即返回；`scan_state.json.last_extra_tests_at` 记录启动时间。
+- 子进程入口 `--only-extra-tests`：只跑糖果题/鹈鹕图，写 `reports/summary-extra-<run>.json` 与 `reports/latest-extra.json`，然后上报公开快照；不写 `latest.json`、不动 `scan_state.json`。
+- `reports/extra-tests.lock`：子进程运行期间持有；主脚本发现仍在运行则本次不再启动。
+- `reports/public-state.lock`：`build_public_snapshot` + 上报在同一把 `flock` 下执行，主进程与子进程不会互相覆盖历史点或扩展结果。
+- 主脚本 stdout：`extra_tests_performed` 表示是否已启动后台任务，`extra_tests_mode=background`，`extra_test_results` 为空。
+
+### 17.2 首轮真实失败路径（20:25 轮）
+
+- gpt-6.3-astra 鹈鹕图：`HTTP 524` × 3 次 → 短请求探测正常 → **未暂停账号**，页面显示「短请求正常，仅长生成失败，未暂停账号」。
+- gpt-6.3-astra / gpt-6.2-sol 糖果题：均 `answer=21`（1 次成功）；gpt-6.2-sol 鹈鹕图成功。
+- 数据库无 `openai_degrade_guard:*` 停调记录；未对真实账号触发停调。
+
+### 17.3 后台模式生产验证（20:53）
+
+- 主脚本 `--force-extra-tests --extra-test-type candy --models gpt-6.2-sol --no-guard` 5 秒返回并启动子进程；子进程约 5 分钟完成糖果题（`answer=21`），写 `latest-extra.json` 并上报快照（`generated_at=2026-12-20T20:58:22+08:00`）。
+- 公开快照：gpt-6.3-astra 糖果题 pass/1 次、鹈鹕图 error/3 次；gpt-6.2-sol 糖果题 pass/1 次、鹈鹕图 info/1 次。
