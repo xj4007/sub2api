@@ -737,7 +737,7 @@ body {
     const time = el.dataset.time;
     const state = el.dataset.state;
     const verdict = el.dataset.verdict;
-    const top = el.dataset.top;
+    const topModel = el.dataset.top;
     const conf = parseFloat(el.dataset.conf);
     const pool = el.dataset.pool;
     const pass = el.dataset.pass;
@@ -745,7 +745,7 @@ body {
     tooltip.innerHTML = `
       <div class="tt-time">${formatTimeFull(time)}</div>
       <div class="tt-row">${stateLabel(state)} · ${verdictLabel(verdict)}</div>
-      ${top ? `<div class="tt-row">识别: ${escHtml(top)}</div>` : ''}
+      ${topModel ? `<div class="tt-row">识别: ${escHtml(topModel)}</div>` : ''}
       ${conf > 0 ? `<div class="tt-row">置信度: ${formatPercent(conf)}</div>` : ''}
       ${pool > 0 ? `<div class="tt-row">账号池: ${pass}/${pool} 符合</div>` : ''}
     `;
@@ -754,12 +754,12 @@ body {
     const rect = el.getBoundingClientRect();
     const ttRect = tooltip.getBoundingClientRect();
     let left = rect.left + rect.width / 2 - ttRect.width / 2;
-    let top = rect.top - ttRect.height - 8;
+    let topPos = rect.top - ttRect.height - 8;
     if (left < 8) left = 8;
     if (left + ttRect.width > window.innerWidth - 8) left = window.innerWidth - ttRect.width - 8;
-    if (top < 8) top = rect.bottom + 8;
+    if (topPos < 8) topPos = rect.bottom + 8;
     tooltip.style.left = left + 'px';
-    tooltip.style.top = top + 'px';
+    tooltip.style.top = topPos + 'px';
   }
 
   function hideTooltip() {
