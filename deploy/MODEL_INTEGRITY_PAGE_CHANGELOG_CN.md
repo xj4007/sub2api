@@ -163,3 +163,10 @@ python3 /opt/sub2api-degrade-check/check.py
 3. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 上报失败信息，也一并说明。
 不要自行重发检测请求；不要直接修改数据库、sub2api 配置或本任务；不要打印/记录 API Key、api_token 或 SSH 密码。
 ```
+
+## 10. 菜单配置与缓存注意（2026-12-20）
+
+- 已通过管理员 API 写入 `custom_menu_items`：`id=model-integrity`、`label=模型指纹智商检测`、`url=/model-integrity`、`visibility=user`、`sort_order=0`、`hide_open_button=true`。
+- 管理员侧边栏显示在「我的账户」区块（`visibility=user` 的项走 `personalNavItems`，不是管理菜单）；普通用户侧边栏最下方可见；点击进入 `/custom/model-integrity` → iframe 加载 `/model-integrity`。
+- 缓存注意：settings 更新只调用**当前进程**的 `SetOnUpdateCallback` → 只失效那一台的 HTMLCache。必须在其余四台各自执行一次相同的 admin settings PUT（或重启）刷新首页 HTML 内嵌的 `__APP_CONFIG__`。2026-12-20 已对 App-11~14 分别 PUT 并确认五台首页 HTML 均含菜单项。
+- 浏览器仍显示旧菜单时 Ctrl+F5 强制刷新或退出重登（public settings 是页面加载时注入的）。
