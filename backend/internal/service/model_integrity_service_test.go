@@ -408,3 +408,73 @@ func TestValidatePublicSVGAllowsAnimationAndLocalReferences(t *testing.T) {
 		t.Fatalf("safe SVG rejected: %q", got)
 	}
 }
+
+func TestNormalizeSnapshotGroups(t *testing.T) {
+	in := ModelIntegritySnapshot{
+		Schema:          ModelIntegritySnapshotSchema,
+		GroupVisibleMin: 30,
+		Groups: []ModelIntegrityGroup{
+			{
+				ID: 5, Name: "Codex(95%以上缓存)", Platform: "openai", Fixed: true,
+				Models: []ModelIntegrityModelReport{
+					{Model: "gpt-6.3-astra", State: "pass", Verdict: "expected", PoolSize: 2, PoolPass: 2},
+					{Model: "../etc/passwd"},
+				},
+				History: map[string][]ModelIntegrityHistoryPoint{
+					"gpt-6.3-astra": {{CheckedAt: "2026-12-20T12:00:00+08:00", State: "pass", Verdict: "expected", PoolSize: 2, PoolPass: 2}},
+				},
+			},
+			{
+				ID: 26, Name: "DeepSeek官Key7折", Platform: "deepseek", LastRequestAt: "2026-12-20T22:14:37+08:00",
+				Models: []ModelIntegrityModelReport{
+					{Model: "deepseek-flash", Platform: "deepseek", State: "pass", Verdict: "expected", PoolSize: 1, PoolPass: 1, ExtraTests: []ModelIntegrityExtraTest{{Key: "candy", State: "pass", Answer: "21"}}},
+				},
+			},
+			{ID: 0, Name: "bad"},
+			{ID: 26, Name: "dup"},
+			{ID: 27, Name: "继承平台", Platform: "kimi", Models: []ModelIntegrityModelReport{{Model: "kimi-k3.1-pro", State: "pass"}}},
+		},
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(out.Groups) != 3 {
+		t.Fatalf("groups = %d", len(out.Groups))
+	}
+	if out.Groups[2].Models[0].Platform != "kimi" {
+		t.Fatalf("model should inherit group platform: %+v", out.Groups[2].Models[0])
+	}
+	if !out.Groups[0].Fixed || out.Groups[0].Name != "Codex(95%以上缓存)" || out.Groups[0].Platform != "openai" {
+		t.Fatalf("fixed group = %+v", out.Groups[0])
+	}
+	if len(out.Groups[0].Models) != 1 || out.Groups[0].Models[0].Model != "gpt-6.3-astra" {
+		t.Fatalf("fixed models = %+v", out.Groups[0].Models)
+	}
+	if len(out.Groups[0].History["gpt-6.3-astra"]) != 1 {
+		t.Fatalf("fixed history = %+v", out.Groups[0].History)
+	}
+	g := out.Groups[1]
+	if g.Fixed || g.ID != 26 || g.Platform != "deepseek" || g.LastRequestAt == "" {
+		t.Fatalf("group 26 = %+v", g)
+	}
+	if len(g.Models) != 1 || g.Models[0].Platform != "deepseek" || len(g.Models[0].ExtraTests) != 1 {
+		t.Fatalf("group 26 models = %+v", g.Models)
+	}
+	// 总数只统计固定分组，其他分组仅展示。
+	if out.TotalPool != 2 || out.TotalPass != 2 {
+		t.Fatalf("totals pool=%d pass=%d", out.TotalPool, out.TotalPass)
+	}
+	if out.GroupVisibleMin != 30 {
+		t.Fatalf("group visible minutes = %d", out.GroupVisibleMin)
+	}
+
+	// 分组过多时报错。
+	in.Groups = make([]ModelIntegrityGroup, 21)
+	for i := range in.Groups {
+		in.Groups[i].ID = int64(i + 1)
+	}
+	if _, err := normalizeAndValidateSnapshot(in); err == nil {
+		t.Fatal("expected error for too many groups")
+	}
+}

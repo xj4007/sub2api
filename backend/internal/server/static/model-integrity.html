@@ -69,6 +69,24 @@ body {
 .header .meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block; }
 .header .meta .dot.loading { background: var(--yellow); animation: pulse 1.5s infinite; }
 
+/* Group sections */
+.group-section { margin-bottom: 26px; }
+.group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.group-head .group-title { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 700; }
+.group-head .group-icon { font-size: 16px; }
+.group-head .group-meta { font-size: 12px; color: var(--text-muted); }
+.group-section.other .group-head .group-title { font-size: 15px; }
+.group-section.other .group-head .group-meta { color: var(--text-secondary); }
+
 /* Notice */
 .notice {
   display: flex;
@@ -480,41 +498,13 @@ body {
     <span class="notice-icon">🛡️</span>
     <div>
       <strong>检测对象：用户实际请求过的账号。</strong>
-      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，答案与绘图仅作展示；连续 3 次请求失败且账号已无法响应时，会暂停该账号的调度并自动复检。
+      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，答案与绘图仅作展示；连续 3 次请求失败且账号已无法响应时，会暂停该账号的调度并自动复检。其他分组只在有人请求时检测，结果仅展示、不停调。
     </div>
   </div>
 
   <div class="refresh-bar">
     <span id="refreshInfo">每 60 秒自动刷新</span>
     <button class="refresh-btn" onclick="loadData()">↻ 立即刷新</button>
-  </div>
-
-  <div id="summaryBar" class="summary-bar" style="display:none">
-    <div class="stat">
-      <div><div class="num" id="statPool">0</div><div class="label">最近检测账号池</div></div>
-    </div>
-    <div class="divider"></div>
-    <div class="stat pass">
-      <div><div class="num" id="statPass">0</div><div class="label">符合</div></div>
-    </div>
-    <div class="stat fail">
-      <div><div class="num" id="statFail">0</div><div class="label">不符</div></div>
-    </div>
-    <div class="stat unknown">
-      <div><div class="num" id="statUnknown">0</div><div class="label">证据不足</div></div>
-    </div>
-    <div class="stat error">
-      <div><div class="num" id="statError">0</div><div class="label">检测失败</div></div>
-    </div>
-    <div class="action-note" id="actionNote">不符账号已自动暂停调度</div>
-  </div>
-
-  <div class="legend" id="legend" style="display:none">
-    <span class="legend-item"><i class="lg pass"></i>特征一致</span>
-    <span class="legend-item"><i class="lg fail"></i>特征不符</span>
-    <span class="legend-item"><i class="lg unknown"></i>证据不足</span>
-    <span class="legend-item"><i class="lg error"></i>检测失败</span>
-    <span class="legend-note">每个色块 = 一次真实检测；没有检测的时间段不显示</span>
   </div>
 
   <div id="modelsContainer"></div>
@@ -634,31 +624,37 @@ body {
     return d.innerHTML;
   }
 
-  function renderSummary(snap) {
-    const bar = document.getElementById('summaryBar');
-    const legend = document.getElementById('legend');
-    const hasData = !!(snap && snap.models && snap.models.some(m => (m.pool_size || 0) > 0));
-    if (!hasData) {
-      bar.style.display = 'none';
-      legend.style.display = 'none';
-      return;
-    }
-    bar.style.display = 'flex';
-    legend.style.display = 'flex';
-    document.getElementById('statPool').textContent = snap.total_pool || 0;
-    document.getElementById('statPass').textContent = snap.total_pass || 0;
-    document.getElementById('statFail').textContent = snap.total_fail || 0;
-    document.getElementById('statUnknown').textContent = snap.total_unknown || 0;
-    document.getElementById('statError').textContent = snap.total_error || 0;
+  function sumField(models, key) {
+    return models.reduce((total, m) => total + (m[key] || 0), 0);
+  }
 
-    const note = document.getElementById('actionNote');
-    if ((snap.total_fail || 0) > 0) {
-      note.classList.add('visible');
-      const heldModels = snap.models.filter(m => m.held).length;
-      note.textContent = '不符账号已自动暂停调度' + (heldModels > 0 ? `（${heldModels} 个型号受影响）` : '');
-    } else {
-      note.classList.remove('visible');
-    }
+  function renderGroupSummary(models) {
+    if (!models.some(m => (m.pool_size || 0) > 0)) return '';
+    const fail = sumField(models, 'pool_fail');
+    const heldModels = models.filter(m => m.held).length;
+    const note = fail > 0
+      ? `<div class="action-note visible">不符账号已自动暂停调度${heldModels > 0 ? `（${heldModels} 个型号受影响）` : ''}</div>`
+      : '';
+    return `<div class="summary-bar">
+      <div class="stat"><div><div class="num">${sumField(models, 'pool_size')}</div><div class="label">最近检测账号池</div></div></div>
+      <div class="divider"></div>
+      <div class="stat pass"><div><div class="num">${sumField(models, 'pool_pass')}</div><div class="label">符合</div></div></div>
+      <div class="stat fail"><div><div class="num">${fail}</div><div class="label">不符</div></div></div>
+      <div class="stat unknown"><div><div class="num">${sumField(models, 'pool_unknown')}</div><div class="label">证据不足</div></div></div>
+      <div class="stat error"><div><div class="num">${sumField(models, 'pool_error')}</div><div class="label">检测失败</div></div></div>
+      ${note}
+    </div>`;
+  }
+
+  function renderLegend(models) {
+    if (!models.some(m => (m.pool_size || 0) > 0)) return '';
+    return `<div class="legend">
+      <span class="legend-item"><i class="lg pass"></i>特征一致</span>
+      <span class="legend-item"><i class="lg fail"></i>特征不符</span>
+      <span class="legend-item"><i class="lg unknown"></i>证据不足</span>
+      <span class="legend-item"><i class="lg error"></i>检测失败</span>
+      <span class="legend-note">每个色块 = 一次真实检测；没有检测的时间段不显示</span>
+    </div>`;
   }
 
   function renderTimeline(model, history, windowHours) {
@@ -755,7 +751,7 @@ body {
     return '— 未检测';
   }
 
-  function renderExtraTests(tests, model) {
+  function renderExtraTests(tests, model, groupId) {
     if (!tests || tests.length === 0) return '';
     const cards = tests.map(t => {
       const state = ['pass','fail','info','error'].includes(t.state) ? t.state : 'unknown';
@@ -764,7 +760,7 @@ body {
         body = `<div class="candy-answer"><strong class="${state}">${escHtml(t.answer || '—')}</strong><span>预期答案 ${escHtml(t.expected_answer || '21')}</span></div>`;
       } else if (t.key === 'pelican') {
         body = t.svg
-          ? `<button type="button" class="pelican-preview" onclick="openSVGModal('${escHtml(model)}','pelican')" aria-label="放大鹈鹕图"><img data-svg-model="${escHtml(model)}" data-svg-key="pelican" alt="鹈鹕骑自行车 SVG 动画预览"><span class="zoom-label">点击放大</span></button>`
+          ? `<button type="button" class="pelican-preview" onclick="openSVGModal('${escHtml(groupId)}','${escHtml(model)}','pelican')" aria-label="放大鹈鹕图"><img data-svg-group="${escHtml(groupId)}" data-svg-model="${escHtml(model)}" data-svg-key="pelican" alt="鹈鹕骑自行车 SVG 动画预览"><span class="zoom-label">点击放大</span></button>`
           : '<div class="pelican-error">本次没有可展示的完整 SVG</div>';
       }
       const output = t.output ? `<div style="margin-top:8px">回答摘要</div><pre>${escHtml(t.output)}</pre>` : '';
@@ -782,9 +778,16 @@ body {
     return `<section class="extra-tests"><div class="extra-tests-title"><strong>扩展测试</strong><span>每小时每个型号抽测 1 个近期活跃账号 · 答案与绘图仅展示；连续 3 次请求失败且账号无法响应时暂停调度</span></div><div class="extra-grid">${cards}</div></section>`;
   }
 
-  function findExtraTest(model, key) {
-    if (!snapshot) return null;
-    const report = snapshot.models.find(item => item.model === model);
+  function snapshotGroups() {
+    if (!snapshot) return [];
+    if (Array.isArray(snapshot.groups) && snapshot.groups.length > 0) return snapshot.groups;
+    // 兼容旧快照：只有固定板块
+    return [{ id: 0, name: 'OpenAI', platform: 'openai', fixed: true, models: snapshot.models || [], history: snapshot.history || {} }];
+  }
+
+  function findExtraTest(groupId, model, key) {
+    const group = snapshotGroups().find(item => String(item.id) === String(groupId));
+    const report = group && (group.models || []).find(item => item.model === model);
     return report && (report.extra_tests || []).find(item => item.key === key) || null;
   }
 
@@ -799,13 +802,13 @@ body {
 
   function hydrateExtraImages(container) {
     container.querySelectorAll('img[data-svg-model]').forEach(img => {
-      const test = findExtraTest(img.dataset.svgModel, img.dataset.svgKey);
+      const test = findExtraTest(img.dataset.svgGroup, img.dataset.svgModel, img.dataset.svgKey);
       if (test && test.svg) img.src = svgDataURL(test.svg);
     });
   }
 
-  window.openSVGModal = function(model, key) {
-    const test = findExtraTest(model, key);
+  window.openSVGModal = function(groupId, model, key) {
+    const test = findExtraTest(groupId, model, key);
     if (!test || !test.svg) return;
     const url = svgDataURL(test.svg);
     document.getElementById('svgModalImage').src = url;
@@ -827,11 +830,14 @@ body {
     if (origin === 'active') return '实时流量触发';
     if (origin === 'idle') return '定时抽检';
     if (origin === 'recheck') return '暂停账号复检';
+    if (origin === 'request') return '用户请求触发';
     return '';
   }
 
-  function renderModelCard(m, history, windowHours) {
-    const isOpen = expandedCards[m.model] || false;
+  function renderModelCard(m, history, windowHours, group) {
+    const groupId = group ? group.id : 0;
+    const cardKey = groupId + ':' + m.model;
+    const isOpen = expandedCards[cardKey] || false;
     const state = m.state || 'unknown';
 
     // 近窗口内没有真实检测的型号：只显示中性占位，不显示任何判定。
@@ -845,7 +851,7 @@ body {
           <span class="verdict-badge none"><span class="badge-dot"></span>暂无指纹检测记录</span>
         </div>
         <div class="card-sub"><span class="item">近 ${windowHours} 小时没有该型号的指纹检测记录</span></div>
-        ${renderExtraTests(m.extra_tests, m.model)}
+        ${renderExtraTests(m.extra_tests, m.model, groupId)}
       </div>`;
     }
 
@@ -884,7 +890,7 @@ body {
         <span class="item">置信度 <strong>${formatPercent(m.confidence)}</strong></span>
         <span class="item">有效样本 <strong>${m.used_outputs}/${m.expected_output}</strong></span>
         ${m.calibrated ? '<span class="item" style="color:var(--green)">✓ 已校准</span>' : ''}
-        ${m.held ? '<span class="item" style="color:var(--red)">⏸ 已暂停调度</span>' : ''}
+        ${m.held && group.fixed ? '<span class="item" style="color:var(--red)">⏸ 已暂停调度</span>' : ''}
       </div>
       <div class="card-sub" style="padding-top:0;font-size:12px;color:var(--text-muted)">
         <span>账号池 ${m.pool_size} 个</span>
@@ -896,8 +902,8 @@ body {
         <span style="margin-left:auto">完成于 ${formatTime(m.finished_at)}</span>
       </div>
       ${renderTimeline(m.model, history, windowHours)}
-      ${renderExtraTests(m.extra_tests, m.model)}
-      <div class="report-toggle ${isOpen ? 'open' : ''}" onclick="toggleReport('${escHtml(m.model)}')">
+      ${renderExtraTests(m.extra_tests, m.model, groupId)}
+      <div class="report-toggle ${isOpen ? 'open' : ''}" onclick="toggleReport('${escHtml(groupId)}','${escHtml(m.model)}')">
         <span>${isOpen ? '收起' : '展开'}鉴定报告</span>
         <span class="arrow">▼</span>
       </div>
@@ -905,16 +911,36 @@ body {
     </div>`;
   }
 
-  window.toggleReport = function(model) {
-    expandedCards[model] = !expandedCards[model];
+  window.toggleReport = function(groupId, model) {
+    const key = groupId + ':' + model;
+    expandedCards[key] = !expandedCards[key];
     renderModels();
   };
+
+  function renderGroupSection(group, windowHours) {
+    const fixed = !!group.fixed;
+    const models = group.models || [];
+    const meta = fixed
+      ? '固定检测 · 指纹不符自动停调并复检'
+      : '有人请求时才检测 · 仅展示 · 不停调' + (group.last_request_at ? ' · 最近请求 ' + formatTime(group.last_request_at) : '');
+    const cards = models.map(m => renderModelCard(m, group.history || {}, windowHours, group)).join('');
+    return `<section class="group-section ${fixed ? 'fixed' : 'other'}">
+      <div class="group-head">
+        <div class="group-title"><span class="group-icon">${fixed ? '🛡️' : '📡'}</span><span>${escHtml(group.name || (fixed ? 'OpenAI' : '分组'))}</span></div>
+        <div class="group-meta">${meta}</div>
+      </div>
+      ${fixed ? renderGroupSummary(models) : ''}
+      ${renderLegend(models)}
+      ${cards}
+    </section>`;
+  }
 
   function renderModels() {
     const container = document.getElementById('modelsContainer');
     const emptyState = document.getElementById('emptyState');
+    const groups = snapshotGroups();
 
-    if (!snapshot || !snapshot.models || snapshot.models.length === 0) {
+    if (groups.length === 0 || groups.every(g => !g.models || g.models.length === 0)) {
       container.innerHTML = '';
       emptyState.style.display = 'block';
       return;
@@ -922,11 +948,7 @@ body {
 
     emptyState.style.display = 'none';
     const windowHours = snapshot.window_hours || 12;
-    let html = '';
-    snapshot.models.forEach(m => {
-      html += renderModelCard(m, snapshot.history || {}, windowHours);
-    });
-    container.innerHTML = html;
+    container.innerHTML = groups.map(g => renderGroupSection(g, windowHours)).join('');
     hydrateExtraImages(container);
 
     // Attach tooltip events
@@ -997,7 +1019,8 @@ body {
           snapshot = json.data;
           document.getElementById('lastUpdate').textContent = '最近更新 ' + formatTimeFull(snapshot.generated_at);
           document.getElementById('intervalInfo').textContent = '指纹每 ' + (snapshot.interval_min || 10)
-            + ' 分钟检测 · 无请求时每 ' + (snapshot.idle_interval_min || 60) + ' 分钟抽检 · 扩展测试每小时';
+            + ' 分钟检测 · 无请求时每 ' + (snapshot.idle_interval_min || 60) + ' 分钟抽检 · 糖果题/鹈鹕图每小时'
+            + (snapshot.group_visible_minutes ? ' · 其他分组 ' + snapshot.group_visible_minutes + ' 分钟内有请求才显示' : '');
           document.getElementById('idleInterval').textContent = snapshot.idle_interval_min || 60;
           if (snapshot.fpd_version) {
             document.getElementById('fpdVersion').textContent = '检测库版本: fpd ' + snapshot.fpd_version;
@@ -1015,7 +1038,6 @@ body {
       console.error('Failed to load model integrity data:', e);
     }
 
-    renderSummary(snapshot);
     renderModels();
   }
 

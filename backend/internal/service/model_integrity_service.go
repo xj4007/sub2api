@@ -142,6 +142,17 @@ type ModelIntegrityModelReport struct {
 	MedianDurationMs  int64 `json:"median_duration_ms,omitempty"`
 }
 
+// ModelIntegrityGroup 是一个分组板块：固定 OpenAI 分组或按请求触发的其他分组。
+type ModelIntegrityGroup struct {
+	ID            int64                                   `json:"id"`
+	Name          string                                  `json:"name"`
+	Platform      string                                  `json:"platform,omitempty"`
+	Fixed         bool                                    `json:"fixed"`
+	LastRequestAt string                                  `json:"last_request_at,omitempty"`
+	Models        []ModelIntegrityModelReport             `json:"models"`
+	History       map[string][]ModelIntegrityHistoryPoint `json:"history,omitempty"`
+}
+
 // ModelIntegrityHistoryPoint 是时间线上的一个点。
 type ModelIntegrityHistoryPoint struct {
 	CheckedAt  string  `json:"checked_at"`
@@ -168,6 +179,8 @@ type ModelIntegritySnapshot struct {
 	TotalFail       int                                     `json:"total_fail"`        // 不符总数
 	TotalUnknown    int                                     `json:"total_unknown"`     // 证据不足总数
 	TotalError      int                                     `json:"total_error"`       // 检测失败总数
+	Groups          []ModelIntegrityGroup                   `json:"groups,omitempty"`
+	GroupVisibleMin int                                     `json:"group_visible_minutes,omitempty"` // 其他分组有人请求后的显示窗口
 	Models          []ModelIntegrityModelReport             `json:"models"`
 	History         map[string][]ModelIntegrityHistoryPoint `json:"history"` // key = model
 	FpdVersion      string                                  `json:"fpd_version,omitempty"`
@@ -234,124 +247,67 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 	if len(in.Models) > 64 {
 		return ModelIntegritySnapshot{}, errors.New("too many models in snapshot")
 	}
-	// 计数兜底：不信任上报的总数，按 models 重新聚合。
+	if len(in.Groups) > 20 {
+		return ModelIntegritySnapshot{}, errors.New("too many groups in snapshot")
+	}
+	if in.GroupVisibleMin < 0 || in.GroupVisibleMin > 1440 {
+		out.GroupVisibleMin = 30
+	} else {
+		out.GroupVisibleMin = in.GroupVisibleMin
+	}
+	// 计数兜底：不信任上报的总数，按固定分组（没有分组结构时按 models）重新聚合。
 	out.TotalPool, out.TotalPass, out.TotalFail, out.TotalUnknown, out.TotalError = 0, 0, 0, 0, 0
 
 	for _, m := range in.Models {
-		model := strings.TrimSpace(m.Model)
-		if !modelIntegrityModelPattern.MatchString(model) {
-			continue // 静默丢弃非法型号，避免把任意字符串带进公开页
+		if nm, ok := normalizeModelIntegrityReport(m); ok {
+			out.Models = append(out.Models, nm)
 		}
-		nm := ModelIntegrityModelReport{
-			Model:             model,
-			Platform:          sanitizePublicToken(m.Platform, 32),
-			State:             normalizePublicState(m.State),
-			Verdict:           normalizePublicVerdict(m.Verdict),
-			Headline:          sanitizePublicText(m.Headline, 64),
-			DeclaredModel:     model,
-			TopModel:          sanitizePublicToken(m.TopModel, 64),
-			TopDisplayName:    sanitizePublicText(m.TopDisplayName, 128),
-			TopFamily:         sanitizePublicToken(m.TopFamily, 32),
-			Confidence:        clamp01(m.Confidence),
-			Calibrated:        m.Calibrated,
-			PoolSize:          clampNonNegative(m.PoolSize),
-			PoolPass:          clampNonNegative(m.PoolPass),
-			PoolFail:          clampNonNegative(m.PoolFail),
-			PoolUnknown:       clampNonNegative(m.PoolUnknown),
-			PoolError:         clampNonNegative(m.PoolError),
-			Held:              m.Held,
-			Origin:            sanitizePublicToken(m.Origin, 16),
-			UsedOutputs:       clampNonNegative(m.UsedOutputs),
-			ExpectedOutput:    clampNonNegative(m.ExpectedOutput),
-			FinishedAt:        sanitizePublicToken(m.FinishedAt, 64),
-			FpdVersion:        sanitizePublicToken(m.FpdVersion, 64),
-			MedianFirstByteMs: clampNonNegative64(m.MedianFirstByteMs),
-			MedianDurationMs:  clampNonNegative64(m.MedianDurationMs),
-		}
-		if nm.Platform == "" {
-			nm.Platform = "openai"
-		}
-		if nm.ExpectedOutput <= 0 {
-			nm.ExpectedOutput = 3
-		}
-		// 候选排名：只保留前 5，且字段全部清洗。
-		for i, c := range m.Candidates {
-			if i >= 5 {
-				break
-			}
-			cm := sanitizePublicToken(c.Model, 64)
-			if cm == "" {
-				continue
-			}
-			nm.Candidates = append(nm.Candidates, ModelIntegrityCandidate{
-				Rank:        i + 1,
-				Model:       cm,
-				DisplayName: sanitizePublicText(c.DisplayName, 128),
-				Family:      sanitizePublicToken(c.Family, 32),
-				Probability: clamp01(c.Probability),
-				IsDeclared:  c.IsDeclared,
-			})
-		}
-		// 证据项：key 白名单 + 文本清洗。
-		for _, e := range m.Evidence {
-			key := sanitizePublicToken(e.Key, 32)
-			if key == "" {
-				continue
-			}
-			nm.Evidence = append(nm.Evidence, ModelIntegrityEvidence{
-				Key:    key,
-				Label:  sanitizePublicText(e.Label, 64),
-				State:  normalizeEvidenceState(e.State),
-				Detail: sanitizePublicText(e.Detail, 256),
-			})
-			if len(nm.Evidence) >= 16 {
-				break
-			}
-		}
-		// 样本：最多 12 条，不含正文。
-		for i, s := range m.Samples {
-			if i >= 12 {
-				break
-			}
-			nm.Samples = append(nm.Samples, ModelIntegritySample{
-				Index:         i + 1,
-				State:         sanitizePublicToken(s.State, 16),
-				ParsedCount:   clampNonNegative(s.ParsedCount),
-				ExpectedCount: clampNonNegative(s.ExpectedCount),
-				FirstByteMs:   clampNonNegative64(s.FirstByteMs),
-				DurationMs:    clampNonNegative64(s.DurationMs),
-				ResponseModel: sanitizePublicToken(s.ResponseModel, 64),
-				Accepted:      s.Accepted,
-			})
-		}
-		// 扩展测试项：糖果题与鹈鹕图，仅展示，不参与停调。
-		for i, t := range m.ExtraTests {
-			if i >= 8 {
-				break
-			}
-			key := sanitizePublicToken(t.Key, 32)
-			if key != "candy" && key != "pelican" {
-				continue
-			}
-			nm.ExtraTests = append(nm.ExtraTests, ModelIntegrityExtraTest{
-				Key:            key,
-				Label:          sanitizePublicText(t.Label, 64),
-				State:          normalizeExtraTestState(t.State),
-				Summary:        sanitizePublicText(t.Summary, 256),
-				Detail:         sanitizePublicText(t.Detail, 512),
-				Answer:         sanitizePublicToken(t.Answer, 32),
-				ExpectedAnswer: sanitizePublicToken(t.ExpectedAnswer, 32),
-				Output:         sanitizePublicText(t.Output, 1200),
-				SVG:            validatePublicSVG(t.SVG),
-				FinishedAt:     sanitizePublicToken(t.FinishedAt, 64),
-				DurationMs:     clampNonNegative64(t.DurationMs),
-				OutputTokens:   clampNonNegative(t.OutputTokens),
-				Attempts:       clampNonNegative(t.Attempts),
-				Held:           t.Held,
-			})
-		}
-		out.Models = append(out.Models, nm)
+	}
 
+	// 分组：固定分组在前；每个分组最多 32 个型号、每个型号最多 200 个历史点。
+	seenGroups := map[int64]struct{}{}
+	for _, g := range in.Groups {
+		if g.ID <= 0 {
+			continue
+		}
+		if _, dup := seenGroups[g.ID]; dup {
+			continue
+		}
+		seenGroups[g.ID] = struct{}{}
+		if len(g.Models) > 32 {
+			return ModelIntegritySnapshot{}, errors.New("too many models in group")
+		}
+		ng := ModelIntegrityGroup{
+			ID:            g.ID,
+			Name:          sanitizePublicText(g.Name, 80),
+			Platform:      sanitizePublicToken(g.Platform, 32),
+			Fixed:         g.Fixed,
+			LastRequestAt: sanitizePublicToken(g.LastRequestAt, 64),
+		}
+		for _, m := range g.Models {
+			if nm, ok := normalizeModelIntegrityReport(m); ok {
+				// 型号未带平台时继承分组平台，避免非 OpenAI 分组被标成 openai。
+				if strings.TrimSpace(m.Platform) == "" && ng.Platform != "" {
+					nm.Platform = ng.Platform
+				}
+				ng.Models = append(ng.Models, nm)
+			}
+		}
+		ng.History = normalizeModelIntegrityHistory(g.History)
+		out.Groups = append(out.Groups, ng)
+	}
+
+	// 历史：只保留白名单型号、每个型号最多 200 个点（12h × 每小时约 8 次）。
+	out.History = normalizeModelIntegrityHistory(in.History)
+
+	totalsFrom := out.Models
+	for _, g := range out.Groups {
+		if g.Fixed {
+			totalsFrom = g.Models
+			break
+		}
+	}
+	for _, nm := range totalsFrom {
 		out.TotalPool += nm.PoolSize
 		out.TotalPass += nm.PoolPass
 		out.TotalFail += nm.PoolFail
@@ -359,8 +315,12 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 		out.TotalError += nm.PoolError
 	}
 
-	// 历史：只保留白名单型号、每个型号最多 200 个点（12h × 每小时约 8 次）。
-	for model, points := range in.History {
+	return out, nil
+}
+
+func normalizeModelIntegrityHistory(in map[string][]ModelIntegrityHistoryPoint) map[string][]ModelIntegrityHistoryPoint {
+	out := map[string][]ModelIntegrityHistoryPoint{}
+	for model, points := range in {
 		if !modelIntegrityModelPattern.MatchString(model) {
 			continue
 		}
@@ -382,10 +342,126 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 				break
 			}
 		}
-		out.History[model] = cleaned
+		out[model] = cleaned
 	}
+	return out
+}
 
-	return out, nil
+// normalizeModelIntegrityReport 对单个型号报告做白名单重建；非法型号名直接丢弃。
+func normalizeModelIntegrityReport(m ModelIntegrityModelReport) (ModelIntegrityModelReport, bool) {
+	model := strings.TrimSpace(m.Model)
+	if !modelIntegrityModelPattern.MatchString(model) {
+		return ModelIntegrityModelReport{}, false
+	}
+	nm := ModelIntegrityModelReport{
+		Model:             model,
+		Platform:          sanitizePublicToken(m.Platform, 32),
+		State:             normalizePublicState(m.State),
+		Verdict:           normalizePublicVerdict(m.Verdict),
+		Headline:          sanitizePublicText(m.Headline, 64),
+		DeclaredModel:     model,
+		TopModel:          sanitizePublicToken(m.TopModel, 64),
+		TopDisplayName:    sanitizePublicText(m.TopDisplayName, 128),
+		TopFamily:         sanitizePublicToken(m.TopFamily, 32),
+		Confidence:        clamp01(m.Confidence),
+		Calibrated:        m.Calibrated,
+		PoolSize:          clampNonNegative(m.PoolSize),
+		PoolPass:          clampNonNegative(m.PoolPass),
+		PoolFail:          clampNonNegative(m.PoolFail),
+		PoolUnknown:       clampNonNegative(m.PoolUnknown),
+		PoolError:         clampNonNegative(m.PoolError),
+		Held:              m.Held,
+		Origin:            sanitizePublicToken(m.Origin, 16),
+		UsedOutputs:       clampNonNegative(m.UsedOutputs),
+		ExpectedOutput:    clampNonNegative(m.ExpectedOutput),
+		FinishedAt:        sanitizePublicToken(m.FinishedAt, 64),
+		FpdVersion:        sanitizePublicToken(m.FpdVersion, 64),
+		MedianFirstByteMs: clampNonNegative64(m.MedianFirstByteMs),
+		MedianDurationMs:  clampNonNegative64(m.MedianDurationMs),
+	}
+	if nm.Platform == "" {
+		nm.Platform = "openai"
+	}
+	if nm.ExpectedOutput <= 0 {
+		nm.ExpectedOutput = 3
+	}
+	// 候选排名：只保留前 5，且字段全部清洗。
+	for i, c := range m.Candidates {
+		if i >= 5 {
+			break
+		}
+		cm := sanitizePublicToken(c.Model, 64)
+		if cm == "" {
+			continue
+		}
+		nm.Candidates = append(nm.Candidates, ModelIntegrityCandidate{
+			Rank:        i + 1,
+			Model:       cm,
+			DisplayName: sanitizePublicText(c.DisplayName, 128),
+			Family:      sanitizePublicToken(c.Family, 32),
+			Probability: clamp01(c.Probability),
+			IsDeclared:  c.IsDeclared,
+		})
+	}
+	// 证据项：key 白名单 + 文本清洗。
+	for _, e := range m.Evidence {
+		key := sanitizePublicToken(e.Key, 32)
+		if key == "" {
+			continue
+		}
+		nm.Evidence = append(nm.Evidence, ModelIntegrityEvidence{
+			Key:    key,
+			Label:  sanitizePublicText(e.Label, 64),
+			State:  normalizeEvidenceState(e.State),
+			Detail: sanitizePublicText(e.Detail, 256),
+		})
+		if len(nm.Evidence) >= 16 {
+			break
+		}
+	}
+	// 样本：最多 12 条，不含正文。
+	for i, sample := range m.Samples {
+		if i >= 12 {
+			break
+		}
+		nm.Samples = append(nm.Samples, ModelIntegritySample{
+			Index:         i + 1,
+			State:         sanitizePublicToken(sample.State, 16),
+			ParsedCount:   clampNonNegative(sample.ParsedCount),
+			ExpectedCount: clampNonNegative(sample.ExpectedCount),
+			FirstByteMs:   clampNonNegative64(sample.FirstByteMs),
+			DurationMs:    clampNonNegative64(sample.DurationMs),
+			ResponseModel: sanitizePublicToken(sample.ResponseModel, 64),
+			Accepted:      sample.Accepted,
+		})
+	}
+	// 扩展测试项：糖果题与鹈鹕图，仅展示，不参与停调。
+	for i, t := range m.ExtraTests {
+		if i >= 8 {
+			break
+		}
+		key := sanitizePublicToken(t.Key, 32)
+		if key != "candy" && key != "pelican" {
+			continue
+		}
+		nm.ExtraTests = append(nm.ExtraTests, ModelIntegrityExtraTest{
+			Key:            key,
+			Label:          sanitizePublicText(t.Label, 64),
+			State:          normalizeExtraTestState(t.State),
+			Summary:        sanitizePublicText(t.Summary, 256),
+			Detail:         sanitizePublicText(t.Detail, 512),
+			Answer:         sanitizePublicToken(t.Answer, 32),
+			ExpectedAnswer: sanitizePublicToken(t.ExpectedAnswer, 32),
+			Output:         sanitizePublicText(t.Output, 1200),
+			SVG:            validatePublicSVG(t.SVG),
+			FinishedAt:     sanitizePublicToken(t.FinishedAt, 64),
+			DurationMs:     clampNonNegative64(t.DurationMs),
+			OutputTokens:   clampNonNegative(t.OutputTokens),
+			Attempts:       clampNonNegative(t.Attempts),
+			Held:           t.Held,
+		})
+	}
+	return nm, true
 }
 
 // ReportSnapshot 是内部上报入口（token 校验 + 白名单重建 + 写 Redis）。
