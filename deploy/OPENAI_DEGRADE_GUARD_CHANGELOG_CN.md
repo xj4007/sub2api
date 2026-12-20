@@ -52,3 +52,19 @@ sub2api 后端 guard 接口，让检测结果可以自动停止该 `账号 × �
 - `backend/internal/handler/admin/openai_degrade_guard_handler.go`
 - `backend/internal/server/routes/openai_degrade_guard.go` + `internal/server/router.go` 注册
 - `backend/internal/service/openai_degrade_guard_test.go`
+
+## 5. 部署记录（2026-12-20）
+
+- 代码提交：`d207179596554d50d6c2ba9747a763dbe788c20d` `feat(openai): add degrade guard for model degradation scheduling`
+- 镜像 Tag：`dev-main-d20717959655-20261220T034721Z`
+- 镜像 Digest：`sha256:4a9142bb417528fe01be2b5369ab0c80d2232318d968816ec78b39cfde0f89ae`
+- 构建：`/tmp/Dockerfile.sub2api-deploy-20261219` + `GOLANG_IMAGE=local/golang:1.27.2-alpine` + `ALPINE_IMAGE=alpine:3.21` + `NODE_IMAGE=node:24-alpine` + `POSTGRES_IMAGE=postgres:18-alpine`；首次 push 网络超时，重试成功。
+- 五台已逐台更新并核对（before 均为 `sha256:bc7e6399c22d...`，after 均为上列 digest；running/healthy、restarts 0、local_health ok、`/healthy` 200、`/` 200、无 migration/ERROR/FATAL）：
+  - App-2 43.173.102.239 backup `20261220T035557Z`
+  - App-11 154.21.198.41 backup `20261220T035650Z`
+  - App-12 107.149.99.122 backup `20261220T035722Z`
+  - App-13 104.233.150.24 backup `20261220T035737Z`
+  - App-14 186.244.211.15 backup `20261220T035756Z`
+- Redis `openai_degrade_guard:config`：`enabled:true,dry_run:false,min_available_accounts_per_model:2,hold_ttl_seconds:86400,api_token:<随机>`（token 仅存共享 Redis 与本地 600 文件，不写文档）。
+- 验证：五台 `POST /api/v1/internal/openai-degrade-guard` availability 均返回 `available=8,min_available=2,can_screen=true`；dry_run=true 时 report 返回 `would_hold` 且 DB 无写入；切 dry_run=false 后：对 1045/gpt-6.3-astra 执行 hold→`hold_applied`、release→`released`，DB scope 清空；人为 hold 1123/gpt-6.3-astra 后执行 check.py 复检→`released`；临时 `min_available=99` 时 report → `skipped_min_available`（未写 DB），恢复 2。
+- 本地脚本：已更新 `/opt/sub2api-degrade-check/check.py`（5分钟调度+10分钟全量门控+held recheck+guard availability/report）和 `degrade_guard_client.json`；DSH 新任务 ID `schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031`，`target=new_once`，首次 `2026-12-20 12:05:00 +08:00`，每 5 分钟。
