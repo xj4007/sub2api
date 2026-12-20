@@ -156,7 +156,7 @@ python3 /opt/sub2api-degrade-check/check.py
 - 每 10 分钟对已 held 的账号模型做复检；
 - 每 10 分钟全量扫描最近 3 分钟有真实用户流量的目标账号模型（gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-sol、gpt-5.6-sol）；
 - 每 60 分钟对近 24 小时被请求过、当前可调度的 gpt-6.3-astra / gpt-6.2-sol 账号做一次定时抽检（本轮已被实时流量或复检覆盖的型号不重复检测）；
-- 每 60 分钟对每个公开型号各抽 1 个近期活跃账号执行糖果题与鹈鹕图（SVG 动画）；糖果题答案必须为 21，鹈鹕图由用户自行判断；这两项仅展示，不上报停调；
+- 每 60 分钟对每个公开型号各抽 1 个近期活跃账号执行糖果题与鹈鹕图（SVG 动画）；糖果题答案必须为 21，鹈鹕图由用户自行判断；答案与绘图仅展示、不停调；请求 4xx/5xx 最多重试到 3 次，3 次都失败且短请求也无法响应时，上报 report_unreachable 暂停该账号所有受监测型号的调度（受最低可用账号保护）并每 10 分钟复检；
 - 直连账号上游用 Dubias CLI 做指纹检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）；
 - 有检测结果的轮次把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity）；
 - 自动清理 12 小时以前的原始报告、摘要和公开历史数据。
@@ -165,7 +165,7 @@ python3 /opt/sub2api-degrade-check/check.py
 读取脚本 stdout JSON，用中文简洁汇报：
 1. 本轮 scan_performed、idle_scan_performed、extra_tests_performed、active_pairs、idle_pairs、recheck_pairs、tested_pairs；
 2. 每个指纹结果：账号 ID/名称、目标模型、candidate_origin（initial=实时流量、idle=定时抽检、recheck=复检）、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
-3. 每个扩展结果：型号、candy/pelican、state、summary、answer（糖果题）、耗时；不要在汇报中粘贴完整 SVG；
+3. 每个扩展结果：型号、candy/pelican、state、summary、answer（糖果题）、attempts、held、耗时；不要在汇报中粘贴完整 SVG；
 4. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 或 [extra-tests] 失败信息，也一并说明。
 不要自行重发检测请求；不要直接修改数据库、sub2api 配置或本任务；不要打印/记录 API Key、api_token 或 SSH 密码。
 ```
@@ -237,6 +237,7 @@ c41aee05d feat(openai): show detection trigger (live traffic / scheduled / reche
 fd51b14b2 feat(openai): show detection trigger on model card and neutral empty-state wording
 8aced3215 docs: record model integrity page refinements and deployments
 4d3175191 feat(openai): add hourly candy and pelican tests to public integrity page
+f30887571 feat(openai): stop accounts that stay unreachable after repeated extra-test failures
 ```
 
 ### 14.2 新增文件（一般无冲突，冲突时保留本功能文件）
@@ -245,6 +246,7 @@ fd51b14b2 feat(openai): show detection trigger on model card and neutral empty-s
 backend/internal/service/model_integrity_service.go
 backend/internal/service/model_integrity_service_test.go
 backend/internal/service/model_integrity_svg.go
+backend/internal/service/openai_degrade_guard_unreachable_test.go
 backend/internal/repository/temp_unsched_cache_model_integrity.go
 backend/internal/handler/model_integrity_handler.go
 backend/internal/server/routes/model_integrity.go
@@ -262,7 +264,7 @@ deploy/MODEL_INTEGRITY_PAGE_CHANGELOG_CN.md
 | `backend/cmd/server/wire_gen.go` | ① `rateLimitService := ...` 后加 `modelIntegrityService := service.ProvideModelIntegrityService(tempUnschedCache)`；② `handlers := handler.ProvideHandlers(...)` 前加 `modelIntegrityHandler := handler.ProvideModelIntegrityHandler(modelIntegrityService)` 并把 `modelIntegrityHandler` 插到参数里 `batchImageHandler` 后 | 该文件是 Wire 生成文件。能从 `wire.go` 重新生成就重新生成；不能生成就按上面两处手工补齐（缺一行会编译失败）。不要留过期参数 |
 | `backend/internal/handler/handler.go` | `Handlers` struct 的 `BatchImage *BatchImageHandler` 后加 `ModelIntegrity *ModelIntegrityHandler` | 保留上游新增字段，再加 `ModelIntegrity` |
 | `backend/internal/server/router.go` | ① `routes.RegisterOpenAIDegradeGuardRoutes(v1, h)` 后加 `routes.RegisterModelIntegrityRoutes(r, v1, h)`；② `handler.RegisterPageRoutes(...)` 后加注入块：`if h.ModelIntegrity != nil && h.Admin != nil && h.Admin.Account != nil { h.ModelIntegrity.SetTokenGetter(func(c *gin.Context) string { return h.Admin.Account.OpenAIDegradeGuardAPIToken(c) }); h.ModelIntegrity.SetPageHTML(modelIntegrityPageHTML) }` | 保留上游全部路由；这两处任何一处丢了页面/接口就 404 或空页面；`modelIntegrityPageHTML` 在 `backend/internal/server/embed_model_integrity.go` |
-| `backend/internal/service/openai_degrade_guard.go` | 文件末尾加导出方法 `func (s *RateLimitService) OpenAIDegradeGuardAPIToken(ctx context.Context) string { return s.openAIDegradeGuardSettings(ctx).APIToken }` | 上游若重构 degrade guard 配置，方法要跟着改到新的 config 读取方式，但必须保留导出 |
+| `backend/internal/service/openai_degrade_guard.go` | ① 文件末尾加导出方法 `func (s *RateLimitService) OpenAIDegradeGuardAPIToken(ctx context.Context) string { return s.openAIDegradeGuardSettings(ctx).APIToken }`；② 请求体加 `reason` / `attempts`；③ 新增 action `report_unreachable` → `handleOpenAIDegradeGuardUnreachable`（独立 scope 停调、最低可用保护、dry_run）与失败短码白名单 `sanitizeOpenAIDegradeGuardUnreachableCode` | 上游若重构 degrade guard 配置或 action 分支：保留 `report_unreachable` 分支与两个导出/白名单函数；不要把它改成写 `schedulable` |
 | `backend/internal/handler/admin/account_handler.go` | `SetOpenCodeGoUsageService` 后加 `func (h *AccountHandler) OpenAIDegradeGuardAPIToken(c *gin.Context) string`（转调 `h.rateLimitService.OpenAIDegradeGuardAPIToken`） | 保留上下游 handler 方法；缺了 `router.go` 的 tokenGetter 会为空 → 内部上报 403 |
 | `backend/internal/handler/admin/setting_handler_update.go` | 自定义菜单 URL 校验里 `md:` 分支后、原 `else` 前加 `else if strings.HasPrefix(urlTrimmed, "/")` 分支（只校验长度上限） | 保留上游新增校验，同时保留相对路径分支，否则 `/model-integrity` 菜单 URL 保存报 "must be an absolute http(s) URL" |
 | `backend/internal/web/embed_on.go` | `shouldBypassEmbeddedFrontend(path)` 的 `strings.HasPrefix(trimmed, "/api/") \|\|` 后加 `trimmed == "/model-integrity" \|\|` | 上游改该函数时把这一项加回，否则 `/model-integrity` 被 SPA 前端接管返回 404 |
@@ -285,8 +287,8 @@ OpenAIDegradeGuardAPIToken
 - Redis `model_integrity:snapshot` 的 schema：`model-integrity/v1`；快照字段 `idle_interval_min`、`window_hours`、`models[].origin`、`history[].origin/pool_fail/pool_error` 等。
 - `backend/internal/server/static/model-integrity.html` 的脚本能被 `node --check` 解析（用 `<script>` 抽出来）。
 - 无数据库表、无 migration；不要因合并改 schema 或 `schema_migrations`。
-- 扩展测试只展示，不得调用 `guard_report_for_result` 或 guard report 接口；糖果题只接受 21，鹈鹕图由用户自行判断。
-- `ModelIntegrityExtraTest` 的 `answer` / `expected_answer` / `output` / `svg` / `finished_at` / `duration_ms` / `output_tokens` 与 `validatePublicSVG` 必须保留；SVG 以 `<img>` 渲染，不得改成未净化 `v-html`。
+- 扩展测试的答案与绘图只展示，不调用 guard；仅当请求连续 3 次失败且短请求探测也失败时，才调用 guard `report_unreachable`。糖果题只接受 21，鹈鹕图由用户自行判断。
+- `ModelIntegrityExtraTest` 的 `answer` / `expected_answer` / `output` / `svg` / `finished_at` / `duration_ms` / `output_tokens` / `attempts` / `held` 与 `validatePublicSVG` 必须保留；SVG 以 `<img>` 渲染，不得改成未净化 `v-html`。
 - 当前频率：调度/复检/实时指纹 10 分钟，空闲指纹与糖果/鹈鹕 60 分钟，数据窗口与清理 12 小时。
 - 公开页只展示 `gpt-6.3-astra` 和 `gpt-6.2-sol` 是 check.py 里的 `PUBLIC_MODELS` 过滤（服务端不做此过滤，不要把这两个名字硬编码进 Go 后端）。
 - `check.py` 不在 Git 仓库：`/opt/sub2api-degrade-check/check.py`（本地）。上游合并不会碰它；若误被覆盖，从 `/tmp/check.py.bak-20261220` 或本文档描述重新对齐。它依赖 `/opt/sub2api-degrade-check/degrade_guard_client.json` 的 same token 与 `reports/public-history.json`。
@@ -357,3 +359,44 @@ node --check /tmp/mi-check.js
 - 五台逐台更新成功：App-2 backup `20261220T111348Z`、App-11 `111403Z`、App-12 `111430Z`、App-13 `111449Z`、App-14 `111517Z`；均 running/healthy、restarts 0。
 - 首轮生产扩展测试（19:16–19:29）：两个公开型号糖果题均 `answer=21` / `pass`；gpt-6.2-sol 鹈鹕图成功，公开 SVG 11475 字节；gpt-6.3-astra 鹈鹕图上游 HTTP 524，页面如实显示检测失败，下一小时自动重试。本轮没有指纹结果、guard action 为空。
 - 五台与两个域名公开快照一致（`generated_at=2026-12-20T19:29:05+08:00`），均包含 candy/pelican；真实生产快照 jsdom 渲染无错误，SVG 预览与放大正常，敏感字段扫描通过。
+
+
+## 16. 请求失败重试与账号不可达停调（2026-12-20 晚间）
+
+### 16.1 行为
+
+- 糖果题、鹈鹕图请求遇到 4xx/5xx 或网络错误时最多请求 **3 次**（1 次 + 2 次重试，间隔 2 秒）；缺少密钥、地址无效等不可重试错误只请求 1 次。
+- 3 次都失败后，先向同一账号发一个短请求（`Reply with the single word: ok`，最多 64 输出 token，同样最多 3 次）确认账号是否真的不可达：
+  - **短请求正常**：判定为长生成失败（常见于上游网关 524 超时），不暂停账号，页面显示检测失败并注明「短请求正常，仅长生成失败，未暂停账号」。
+  - **短请求也连续 3 次失败**：判定账号不可达，向 guard 上报 `report_unreachable`，暂停该账号**所有受监测型号**的调度。
+- 开关 `UNREACHABLE_REQUIRE_PROBE = True`（`check.py`）；改为 `False` 即字面规则「3 次失败即停调」。
+- 答案错误（糖果题非 21）或绘图质量差不暂停账号；已在 guard 暂停中的账号不会被选作扩展测试对象。
+
+### 16.2 后端
+
+- `OpenAIDegradeGuardRequest` 新增 `reason` / `attempts`；新 action `report_unreachable`。
+- 停调写入既有独立 scope `accounts.extra.model_rate_limits["openai_degrade_guard:<model>"]`，reason 形如 `openai_degrade_guard:unreachable;attempts=3;last=HTTP 524`。
+- 沿用指纹守卫的最低可用账号保护（`count - 1 < min_available` → `skipped_min_available`，不写状态）、dry_run 和已暂停刷新逻辑。
+- 失败短码白名单：`HTTP <3 位数字>`、`timeout`、`connection`、`non_json`、`too_large`、`bad_response`、`error`；其他一律收敛为 `error`，不把上游文案或密钥写进账号状态。
+- 恢复路径：已暂停账号每 10 分钟由指纹复检；`expected` 即释放；复检仍 `error` 时脚本刷新不可达停调，避免 24h TTL 到期后把不可用账号放回号池。
+
+### 16.3 页面与脚本
+
+- 公开扩展结果新增 `attempts` / `held`；页面显示「请求 N 次」和「⏸ 已暂停该账号调度」，并更新顶部说明与副标题。
+- 脚本新增 `ExtraRequestError`、`_request_extra_once`、`request_extra_test(..., max_attempts)`、`run_reachability_probe`、`report_account_unreachable`；`run_scheduled_extra_tests` 跳过已暂停账号、并发上限 4。
+- 失败信息全部脱敏（不含账号 ID、上游地址、密钥）。
+
+### 16.4 验证
+
+- Go：新增 `openai_degrade_guard_unreachable_test.go`（停调、最低可用跳过、刷新、dry_run、鉴权、参数校验、原因白名单）全部通过。
+- Python：重试成功/耗尽、不可重试、探测成功不暂停、探测失败上报全部受监测型号、最低可用跳过、`--no-guard` 均通过；结果无敏感字段。
+- 页面 jsdom：失败卡片显示请求次数与「已暂停该账号调度」。
+- 本地隔离：新镜像上报含 `attempts=3, held=true` 的快照，公开回读保留；guard 路由鉴权与参数校验正常；验证后清理。
+- 生产路由只读验证：用不存在的账号调用 `report_unreachable` 返回 `ACCOUNT_NOT_FOUND`，无副作用；未对真实账号触发停调。
+
+### 16.5 部署
+
+- 功能提交：`f308875717d82d1fa6bf8f1b88b13b2a5d832da5`。
+- 镜像 Tag：`dev-main-f308875717d8-20261220T120856Z`；Digest：`sha256:228f03c141f7159b291c0841269091203a8b599a2305145242568a2ac1903189`。
+- 五台逐台更新成功：App-2 backup `20261220T122127Z`、App-11 `122143Z`、App-12 `122211Z`、App-13 `122225Z`、App-14 `122244Z`；均 running/healthy、restarts 0。
+- DSH 任务提示词与本地 `/opt/sub2api-degrade-check/README.md` 已同步。

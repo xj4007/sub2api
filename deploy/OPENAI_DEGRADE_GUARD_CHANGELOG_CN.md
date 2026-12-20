@@ -76,3 +76,11 @@ sub2api 后端 guard 接口，让检测结果可以自动停止该 `账号 × �
 - 新增糖果题与鹈鹕图公开展示测试，每小时一次，仅展示，不调用本 guard、不影响停调。
 - 原始检测数据、摘要与公开历史保留周期改为 **12 小时**。
 - 详见 `deploy/MODEL_INTEGRITY_PAGE_CHANGELOG_CN.md` §15。
+
+## 7. 2026-12-20 晚间：账号不可达停调（report_unreachable）
+
+- 内部接口新增 action `report_unreachable`（`account_id`、`model`、`reason`、`attempts`），用于扩展测试连续 3 次请求失败且短请求探测也失败的上游账号。
+- 写入与指纹降智相同的独立 scope `model_rate_limits["openai_degrade_guard:<model>"]`，reason 为 `openai_degrade_guard:unreachable;attempts=N;last=<白名单短码>`；不写 `schedulable`。
+- 沿用最低可用账号保护、dry_run、已 held 刷新；`reason` 只接受 `HTTP nnn` / `timeout` / `connection` / `non_json` / `too_large` / `bad_response` / `error`，其余收敛为 `error`。
+- 恢复：每 10 分钟指纹复检，`expected` 即释放；复检仍 `error` 时脚本会刷新不可达停调。
+- 代码：`backend/internal/service/openai_degrade_guard.go`、`backend/internal/service/openai_degrade_guard_unreachable_test.go`。
