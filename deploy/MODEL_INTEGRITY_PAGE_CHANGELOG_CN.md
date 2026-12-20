@@ -155,11 +155,17 @@ OpenAI 文本模型降智守卫巡检（5 分钟）
 执行：
 python3 /opt/sub2api-degrade-check/check.py
 
-脚本会：只读查询最近 3 分钟活跃的目标账号模型（gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-sol、gpt-5.6-sol），并对已 held 的账号模型做 5 分钟复检；直连账号上游用 Dubias CLI 检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）。全量扫描轮次还会把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity），报告在 /opt/sub2api-degrade-check/reports/latest.json。
+脚本会：
+- 每 5 分钟对已 held 的账号模型做复检；
+- 每 10 分钟全量扫描最近 3 分钟有真实用户流量的目标账号模型（gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-sol、gpt-5.6-sol）；
+- 每 30 分钟对近 24 小时被请求过、当前可调度的 gpt-6.3-astra / gpt-6.2-sol 账号做一次定时抽检（本轮已被实时流量或复检覆盖的型号不重复检测）；
+- 直连账号上游用 Dubias CLI 检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）；
+- 有检测结果的轮次把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity）。
+报告在 /opt/sub2api-degrade-check/reports/latest.json。
 
 读取脚本 stdout JSON，用中文简洁汇报：
-1. 本轮 scan_performed、活跃账号×模型数、recheck 数；
-2. 每个结果：账号 ID/名称、目标模型、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
+1. 本轮 scan_performed、idle_scan_performed、active_pairs、idle_pairs、recheck_pairs、tested_pairs；
+2. 每个结果：账号 ID/名称、目标模型、candidate_origin（initial=实时流量、idle=定时抽检、recheck=复检）、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
 3. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 上报失败信息，也一并说明。
 不要自行重发检测请求；不要直接修改数据库、sub2api 配置或本任务；不要打印/记录 API Key、api_token 或 SSH 密码。
 ```
@@ -178,3 +184,34 @@ python3 /opt/sub2api-degrade-check/check.py
 - 修复提交：`cd6a3d9b3b42` `fix(openai): fix duplicate top declaration in model integrity page script`；变量改名为 `topModel` / `topPos`，`node --check` + jsdom 渲染验证通过。
 - 镜像：Tag `dev-main-cd6a3d9b3b42-20261220T064756Z`；Digest `sha256:bc4e548e892046e142448b28a0dcbacbe3ac87f634d4e4cd561501b13953257f`。
 - 五台顺序更新（App-2 `20261220T065859Z`、App-11 `065919Z`、App-12 `065956Z`、App-13 `070016Z`、App-14 `070037Z`）：running/healthy、restarts 0、页面 JS 语法 OK。
+
+## 12. 页面与脚本调整（2026-12-20 下午）
+
+按用户反馈做了四项调整：
+
+1. **只展示两个型号**：脚本 `PUBLIC_MODELS = ["gpt-6.3-astra", "gpt-6.2-sol"]`，其余型号照常检测与停调，但不在公开页出现。
+2. **时间线只显示真实检测**：没有检测的轮次不再产生「证据不足」色块；每个色块 = 一次真实检测。某型号近 24 小时没有检测时显示中性的「暂无检测记录」卡片，并保留上一次真实检测的报告与时间。
+3. **30 分钟定时抽检**（合并进 5 分钟脚本，不新建脚本）：
+   - `IDLE_SCAN_INTERVAL_SECONDS = 1800`、`IDLE_SCAN_WINDOW_MINUTES = 1440`；
+   - 只在全量扫描轮次触发，且只补本轮没有被实时流量/held 复检覆盖的公开型号；
+   - 账号范围：近 24 小时被真实请求过、且当前 `type=apikey / schedulable / status=active / 未删除` 的账号；
+   - 空闲检测与实时检测一样受 guard `can_screen` 最低可用保护约束；
+   - 状态记录在 `scan_state.json` 的 `last_idle_scan_at`。
+4. **页面提示语**：新增说明「检测对象：用户实际请求过的账号……一段时间内没有请求时，每 30 分钟对近期使用过的账号做一次定时抽检」；卡片与悬停提示显示触发方式（实时流量触发 / 定时抽检 / 暂停账号复检）。
+
+其他改动：
+
+- 账号×模型检测改为并发（`DETECT_PARALLEL = 3`，`--detect-parallel 1` 可恢复串行）；实测 3 个账号并发一轮约 47 秒（串行约 130 秒）。
+- 同一轮多账号时，报告取最严重结果的账号作为代表（fail > error > unknown > pass；同级取最保守的置信度）。
+- 公开状态文件改为 `{"history": {...}, "latest": {...}}`，`latest` 保存每个型号最近一次真实检测的完整报告；`python3 check.py --rebuild-public-history` 可从 `summary-*.json` 重建。
+- 后端：历史点上限 96 → 200，新增 `pool_fail` / `pool_error` / `origin` 与快照 `idle_interval_min`。
+
+## 13. 追加部署记录（2026-12-20 下午）
+
+| 版本 | 提交 | 镜像 Digest | 说明 |
+|---|---|---|---|
+| v2 | `e50a91991a85` + `c41aee05dcba` | `sha256:b699a9d05ab2b2f1a3eb43f048497fc3740cf27e64b4f8ee8cc8e76fcbcf169b` | 上述四项调整 + 触发方式；五台 backup `075459Z / 075517Z / 075551Z / 075611Z / 075631Z` |
+| v3（当前） | `fd51b14b2179` | `sha256:911f15ebdfbd7bea82959990b96da32477345782cd0590273c56351f7513f08c` | 卡片显示触发方式、空状态文案中性化；五台 backup `081128Z / 081144Z / 081212Z / 081229Z / 081249Z` |
+
+- 空闲抽检实测：`python3 check.py --force-idle-scan --window-minutes 1 --models gpt-6.2-sol` → `idle_pairs=3 tested=3 duration=47s`，3 个账号全部 `expected`、guard `noop`，公开快照 gpt-6.2-sol 的 `origin=idle`、账号池 3/3 符合。
+- DSH 任务提示词已同步为第 9 节版本。
