@@ -68,3 +68,11 @@ sub2api 后端 guard 接口，让检测结果可以自动停止该 `账号 × �
 - Redis `openai_degrade_guard:config`：`enabled:true,dry_run:false,min_available_accounts_per_model:2,hold_ttl_seconds:86400,api_token:<随机>`（token 仅存共享 Redis 与本地 600 文件，不写文档）。
 - 验证：五台 `POST /api/v1/internal/openai-degrade-guard` availability 均返回 `available=8,min_available=2,can_screen=true`；dry_run=true 时 report 返回 `would_hold` 且 DB 无写入；切 dry_run=false 后：对 1045/gpt-6.3-astra 执行 hold→`hold_applied`、release→`released`，DB scope 清空；人为 hold 1123/gpt-6.3-astra 后执行 check.py 复检→`released`；临时 `min_available=99` 时 report → `skipped_min_available`（未写 DB），恢复 2。
 - 本地脚本：已更新 `/opt/sub2api-degrade-check/check.py`（5分钟调度+10分钟全量门控+held recheck+guard availability/report）和 `degrade_guard_client.json`；DSH 新任务 ID `schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031`，`target=new_once`，首次 `2026-12-20 12:05:00 +08:00`，每 5 分钟。
+
+## 6. 2026-12-20 晚间频率调整
+
+- DSH 巡检从每 5 分钟改为每 **10 分钟**；已 held 账号复检也随任务每 10 分钟执行。
+- 空闲定时指纹抽检从每 30 分钟改为每 **60 分钟**。
+- 新增糖果题与鹈鹕图公开展示测试，每小时一次，仅展示，不调用本 guard、不影响停调。
+- 原始检测数据、摘要与公开历史保留周期改为 **12 小时**。
+- 详见 `deploy/MODEL_INTEGRITY_PAGE_CHANGELOG_CN.md` §15。

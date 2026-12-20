@@ -18,6 +18,7 @@
   - 账号池聚合（N 个 · M 符合 · K 不符）
   - **近 24h 时间线**（绿色=符合，红色=不符，灰色=证据不足，黄色=检测失败），悬停显示每次结果摘要
   - **展开鉴定报告**：候选排名 Top5、分维度证据（指纹身份/模型家族/回显型号）、采样明细、响应特征
+  - **扩展测试双栏**：糖果题显示识别答案与预期答案 21；鹈鹕图显示 SVG 缩略图、点击放大和下载。两者每小时抽测、仅展示、不停调
 - **页脚**：检测库版本、免责声明
 
 页面每 60 秒自动刷新，亮色/暗色主题自动跟随主站。
@@ -25,7 +26,7 @@
 ## 2. 架构
 
 ```
-check.py (DSH 定时任务, 每 5 分钟)
+check.py (DSH 定时任务, 每 10 分钟)
   │
   ├─ 检测 + 停调（已有逻辑，不变）
   │
@@ -108,18 +109,14 @@ check.py (DSH 定时任务, 每 5 分钟)
 
 - **Redis key**：`model_integrity:snapshot`（String，JSON）
 - **TTL**：8 天（每次上报刷新）
-- **历史点**：内嵌在快照的 `history` 字段中，按型号分组，最多 200 个点（24h 内只记录真实检测，无检测的轮次不产生点）
-- **本地状态文件**：`/opt/sub2api-degrade-check/reports/public-history.json`（`{"history": {...}, "latest": {...}}`，脚本侧持久化，重启不丢）
+- **历史点**：内嵌在快照的 `history` 字段中，按型号分组，最多 200 个点（12h 内只记录真实检测，无检测的轮次不产生点）
+- **本地状态文件**：`/opt/sub2api-degrade-check/reports/public-history.json`（`{"history": {...}, "latest": {...}, "extras": {...}}`，脚本侧持久化，重启不丢）
+- **清理**：原始报告、摘要、时间线、最新报告和扩展测试均只保留 12 小时；SVG 只在最近一次扩展结果中保存，不进入历史点
 - **无数据库表、无 migration**
 
 ## 6. 后续扩展
 
-快照 schema 预留了 `extra_tests` 数组，后续添加鹈鹕图、糖果题等检测项时：
-1. 在 `check.py` 中新增检测逻辑
-2. 在快照的 `extra_tests` 中追加结果项
-3. 页面会自动渲染（已有 `renderExtraTests` 函数）
-
-不需要修改后端代码或数据库结构。
+糖果题与鹈鹕图已实现：每小时、每个公开型号抽 1 个近期活跃账号，直连 Responses API；糖果题仅接受最终答案 21，鹈鹕图保存最近一次清洗后的 SVG。两项只展示、不调用 guard、不停调。后续新增测试可继续扩展 `extra_tests`，无需数据库结构变更。
 
 ## 7. 安全考虑
 
@@ -150,23 +147,26 @@ check.py (DSH 定时任务, 每 5 分钟)
 > 旧版「只检测、只报告，不自动停调」提示词已被 degrade guard 取代；现行任务（schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031）使用下面这版，新建 DSH 定时任务时可整段复制。
 
 ```text
-OpenAI 文本模型降智守卫巡检（5 分钟）
+OpenAI 文本模型降智守卫巡检（10 分钟）
 
 执行：
 python3 /opt/sub2api-degrade-check/check.py
 
 脚本会：
-- 每 5 分钟对已 held 的账号模型做复检；
+- 每 10 分钟对已 held 的账号模型做复检；
 - 每 10 分钟全量扫描最近 3 分钟有真实用户流量的目标账号模型（gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-sol、gpt-5.6-sol）；
-- 每 30 分钟对近 24 小时被请求过、当前可调度的 gpt-6.3-astra / gpt-6.2-sol 账号做一次定时抽检（本轮已被实时流量或复检覆盖的型号不重复检测）；
-- 直连账号上游用 Dubias CLI 检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）；
-- 有检测结果的轮次把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity）。
+- 每 60 分钟对近 24 小时被请求过、当前可调度的 gpt-6.3-astra / gpt-6.2-sol 账号做一次定时抽检（本轮已被实时流量或复检覆盖的型号不重复检测）；
+- 每 60 分钟对每个公开型号各抽 1 个近期活跃账号执行糖果题与鹈鹕图（SVG 动画）；糖果题答案必须为 21，鹈鹕图由用户自行判断；这两项仅展示，不上报停调；
+- 直连账号上游用 Dubias CLI 做指纹检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）；
+- 有检测结果的轮次把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity）；
+- 自动清理 12 小时以前的原始报告、摘要和公开历史数据。
 报告在 /opt/sub2api-degrade-check/reports/latest.json。
 
 读取脚本 stdout JSON，用中文简洁汇报：
-1. 本轮 scan_performed、idle_scan_performed、active_pairs、idle_pairs、recheck_pairs、tested_pairs；
-2. 每个结果：账号 ID/名称、目标模型、candidate_origin（initial=实时流量、idle=定时抽检、recheck=复检）、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
-3. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 上报失败信息，也一并说明。
+1. 本轮 scan_performed、idle_scan_performed、extra_tests_performed、active_pairs、idle_pairs、recheck_pairs、tested_pairs；
+2. 每个指纹结果：账号 ID/名称、目标模型、candidate_origin（initial=实时流量、idle=定时抽检、recheck=复检）、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
+3. 每个扩展结果：型号、candy/pelican、state、summary、answer（糖果题）、耗时；不要在汇报中粘贴完整 SVG；
+4. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 或 [extra-tests] 失败信息，也一并说明。
 不要自行重发检测请求；不要直接修改数据库、sub2api 配置或本任务；不要打印/记录 API Key、api_token 或 SSH 密码。
 ```
 
@@ -186,6 +186,8 @@ python3 /opt/sub2api-degrade-check/check.py
 - 五台顺序更新（App-2 `20261220T065859Z`、App-11 `065919Z`、App-12 `065956Z`、App-13 `070016Z`、App-14 `070037Z`）：running/healthy、restarts 0、页面 JS 语法 OK。
 
 ## 12. 页面与脚本调整（2026-12-20 下午）
+
+> 本节描述当时版本；2026-12-20 晚间的 10 分钟调度、60 分钟空闲抽检、12 小时清理与扩展测试见 §15。
 
 按用户反馈做了四项调整：
 
@@ -234,6 +236,7 @@ e50a91991 feat(openai): refine model integrity page (public models only, real de
 c41aee05d feat(openai): show detection trigger (live traffic / scheduled / recheck) in timeline tooltip
 fd51b14b2 feat(openai): show detection trigger on model card and neutral empty-state wording
 8aced3215 docs: record model integrity page refinements and deployments
+4d3175191 feat(openai): add hourly candy and pelican tests to public integrity page
 ```
 
 ### 14.2 新增文件（一般无冲突，冲突时保留本功能文件）
@@ -241,6 +244,7 @@ fd51b14b2 feat(openai): show detection trigger on model card and neutral empty-s
 ```text
 backend/internal/service/model_integrity_service.go
 backend/internal/service/model_integrity_service_test.go
+backend/internal/service/model_integrity_svg.go
 backend/internal/repository/temp_unsched_cache_model_integrity.go
 backend/internal/handler/model_integrity_handler.go
 backend/internal/server/routes/model_integrity.go
@@ -281,6 +285,9 @@ OpenAIDegradeGuardAPIToken
 - Redis `model_integrity:snapshot` 的 schema：`model-integrity/v1`；快照字段 `idle_interval_min`、`window_hours`、`models[].origin`、`history[].origin/pool_fail/pool_error` 等。
 - `backend/internal/server/static/model-integrity.html` 的脚本能被 `node --check` 解析（用 `<script>` 抽出来）。
 - 无数据库表、无 migration；不要因合并改 schema 或 `schema_migrations`。
+- 扩展测试只展示，不得调用 `guard_report_for_result` 或 guard report 接口；糖果题只接受 21，鹈鹕图由用户自行判断。
+- `ModelIntegrityExtraTest` 的 `answer` / `expected_answer` / `output` / `svg` / `finished_at` / `duration_ms` / `output_tokens` 与 `validatePublicSVG` 必须保留；SVG 以 `<img>` 渲染，不得改成未净化 `v-html`。
+- 当前频率：调度/复检/实时指纹 10 分钟，空闲指纹与糖果/鹈鹕 60 分钟，数据窗口与清理 12 小时。
 - 公开页只展示 `gpt-6.3-astra` 和 `gpt-6.2-sol` 是 check.py 里的 `PUBLIC_MODELS` 过滤（服务端不做此过滤，不要把这两个名字硬编码进 Go 后端）。
 - `check.py` 不在 Git 仓库：`/opt/sub2api-degrade-check/check.py`（本地）。上游合并不会碰它；若误被覆盖，从 `/tmp/check.py.bak-20261220` 或本文档描述重新对齐。它依赖 `/opt/sub2api-degrade-check/degrade_guard_client.json` 的 same token 与 `reports/public-history.json`。
 
@@ -305,3 +312,46 @@ node --check /tmp/mi-check.js
 ```
 
 部署验证：`curl -s -o /dev/null -w '%{http_code}' http://<server>:8080/model-integrity` 应为 200 且页面含「模型指纹智商检测」；`curl http://<server>:8080/api/v1/public/model-integrity` 返回 `models` 只有两个公开型号（有数据时）。
+
+
+## 15. 频率、12 小时清理与扩展测试（2026-12-20 晚间）
+
+### 15.1 当前频率
+
+- DSH 调度、实时流量指纹检测、held 账号复检：每 **10 分钟**。
+- 无实时流量时的公开型号定时抽检：每 **60 分钟**。
+- 糖果题与鹈鹕图：每 **60 分钟**，每个公开型号各抽 1 个近 24 小时有真实请求且当前可调度的账号（按最近请求时间选择）。
+- 公开时间线和报告窗口：**12 小时**。原始报告、摘要、公开历史和扩展结果自动清理 12 小时前数据。
+
+### 15.2 糖果题
+
+- 使用用户指定题目；解析显式「最终答案」、boxed 或末尾数字。
+- 最终答案 **21** → `pass`；其他数字/无法识别 → `fail`；请求异常 → `error`。
+- 页面显示识别答案、预期答案、回答末尾摘要、耗时和输出 token 数。
+- 仅展示，不写入 guard、不暂停账号。
+
+### 15.3 鹈鹕图
+
+- 使用用户指定提示词，直连 Responses API 生成完整 SVG。
+- 脚本端 ElementTree 白名单清洗；Go 服务端 `validatePublicSVG` 再做 XML token 白名单验证。
+- 禁止脚本、事件属性、foreignObject、外部 URL 和非本地资源引用；最大 512 KiB。
+- 页面通过 `<img src="data:image/svg+xml;base64,...">` 渲染，不使用未净化 HTML；支持缩略图、点击放大和下载。
+- 不自动评分、不停调，由用户判断绘制质量。
+
+### 15.4 三项测试的布局
+
+每个公开型号一张卡片：上半部分是指纹判定、账号池、时间线与可展开鉴定报告；下方「扩展测试」双栏分别显示糖果题和鹈鹕图。窄屏自动改为单列。扩展测试保留各自最近一次结果，不会被后续指纹轮次覆盖。
+
+### 15.5 验证
+
+- Go 服务测试通过，含糖果字段保留、info 状态、SVG 安全/危险样本。
+- 页面 `node --check` 与 jsdom 渲染通过：2 个型号、4 张扩展卡片、糖果答案 21、SVG 预览与放大弹窗。
+- 真实上游（gpt-6.2-sol，2026-12-20）：糖果题 `answer=21` / `pass` / 282269ms / 593 output tokens；鹈鹕图 `info` / 336165ms / 3283 output tokens / 清洗后 SVG 7381 字节。
+- 本地隔离验证：临时 PostgreSQL/Redis + 新镜像，内部上报和公开回读均保留 candy/pelican 字段与 SVG，敏感字段扫描通过；验证后清理。
+- DSH 任务 `schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031` 已改为每 10 分钟，提示词见 §9；本地 `/opt/sub2api-degrade-check/README.md` 已同步。
+
+### 15.6 部署
+
+- 功能提交：`4d31751915bcaf18b26bb0b6379c0c539b84c56d`。
+- 镜像 Tag：`dev-main-4d31751915bc-20261220T110001Z`；Digest：`sha256:26a4e9373a7d38f2788c0ea545268d9607f40b40b7b6773c732a5ac9dd94f4ca`。
+- 五台逐台更新成功：App-2 backup `20261220T111348Z`、App-11 `111403Z`、App-12 `111430Z`、App-13 `111449Z`、App-14 `111517Z`；均 running/healthy、restarts 0。
