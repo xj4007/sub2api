@@ -424,3 +424,24 @@ node --check /tmp/mi-check.js
 
 - 主脚本 `--force-extra-tests --extra-test-type candy --models gpt-6.2-sol --no-guard` 5 秒返回并启动子进程；子进程约 5 分钟完成糖果题（`answer=21`），写 `latest-extra.json` 并上报快照（`generated_at=2026-12-20T20:58:22+08:00`）。
 - 公开快照：gpt-6.3-astra 糖果题 pass/1 次、鹈鹕图 error/3 次；gpt-6.2-sol 糖果题 pass/1 次、鹈鹕图 info/1 次。
+
+
+## 18. 524 根因定位与流式改造（2026-12-20 21:1x）
+
+### 18.1 账号确认
+
+两轮扩展测试中 `gpt-6.3-astra` 与 `gpt-6.2-sol` 选中的都是**同一账号 1123 `1-tcboys-0.08-sos`**（上游 `tcboys.de`）：选择规则是每个公开型号取近 24 小时最后请求时间最晚、当前可调度的 apikey 账号；按 `usage_logs` 回放，19:16 与 20:25 两个时刻两个型号的最后请求都落在 1123。
+
+### 18.2 根因
+
+- 21:0x 单独复现 `gpt-6.3-astra` 鹈鹕图（非流式）：394 秒后 `HTTP 524`，响应头 `Server: cloudflare`，正文「源站在 120 秒 Proxy Read Timeout 窗口内没有返回完整响应」。
+- 同一账号上 `gpt-6.2-sol` 鹈鹕图 348 秒正常返回；两型号糖果题均约 290 秒正常。
+- 结论：账号可用，524 是 tcboys 前置 Cloudflare 对**长时间非流式生成**的读超时；`gpt-6.3-astra` 推理更重，生成更慢。短请求探测正常也印证了这一点。
+
+### 18.3 改造
+
+- 扩展测试改为 **流式 Responses 请求**（`stream: true`，`Accept: text/event-stream`），解析 SSE：`response.output_text.delta` 累积文本，`response.completed` / `response.incomplete` 取最终响应，`response.failed` / `error` 视为失败。
+- 单次总时限：糖果题 420 秒、鹈鹕图 600 秒；流式空闲超时 240 秒；鹈鹕图 `max_output_tokens` 12000 → 16000。
+- 验证：1123 / `gpt-6.3-astra` 流式鹈鹕图 466.6 秒完成，输出 10939 tokens，清洗后 SVG 27382 字节。
+- 本地 `reports/raw/<run>/extra-*.json` 新增 `_local.account_id / account_name / upstream_host / request_model`，仅用于排查，不进入 stdout、`latest-extra.json` 或公开快照。
+- 重试（3 次）+ 短请求探测 + `report_unreachable` 停调逻辑保持不变，作为真正不可达时的兜底。
