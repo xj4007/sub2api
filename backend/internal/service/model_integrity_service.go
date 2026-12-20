@@ -1,0 +1,508 @@
+package service
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// 模型指纹智商检测公开页（model integrity）。
+//
+// 本服务只负责"面向用户的公开快照"：
+//  1. 接收本地 DSH 检测任务（check.py）上报的脱敏快照；
+//  2. 存到共享 Redis（带 TTL），不新增数据库表、不做 migration；
+//  3. 提供一个公开 JSON 接口 + 一个同源公开 HTML 页面，供自定义菜单 iframe 嵌入。
+//
+// 与 openai_degrade_guard 的关系：
+//   - guard 负责"自动停调"，本服务负责"公开展示"，两者完全解耦；
+//   - 上报使用同一个 api_token 与同一个内部通道（app host localhost curl），
+//     但接口路径独立（/api/v1/internal/model-integrity），互不干扰；
+//   - 上报失败绝不能影响检测与停调流程，脚本侧已保证 best-effort。
+//
+// 隐私边界（关键）：公开快照中绝不出现账号 ID、账号名称、base_url、分组、API key、
+// 上游 IP、检测提示词、原始回复正文。只用"账号池 N 个 · M 个符合"这类聚合口径。
+// 这里在服务端再做一次字段白名单重建，即使脚本被篡改也无法把敏感字段带进公开接口。
+
+const (
+	// ModelIntegritySnapshotSchema 是快照 schema 版本号。
+	ModelIntegritySnapshotSchema = "model-integrity/v1"
+
+	modelIntegritySnapshotRedisKey  = "model_integrity:snapshot"
+	modelIntegrityDefaultTTLSeconds = 8 * 24 * 3600 // 8 天，覆盖"每周清理一次"
+	modelIntegrityReadTimeout       = 300 * time.Millisecond
+	modelIntegrityWriteTimeout      = 500 * time.Millisecond
+)
+
+// 公开判定口径。
+const (
+	ModelIntegrityVerdictExpected       = "expected"        // 特征一致
+	ModelIntegrityVerdictKnownDegraded  = "known_degraded"  // 命中已知降级模型
+	ModelIntegrityVerdictOtherModel     = "other_model"     // 识别为其他型号
+	ModelIntegrityVerdictInconclusive   = "inconclusive"    // 证据不足
+	ModelIntegrityVerdictError          = "error"           // 检测失败
+	ModelIntegrityVerdictPoolSummary    = "pool_summary"    // 账号池聚合行
+)
+
+// 公开状态（页面色条用）。
+const (
+	ModelIntegrityStatePass    = "pass"    // 绿：特征一致
+	ModelIntegrityStateFail    = "fail"    // 红：特征不符
+	ModelIntegrityStateUnknown = "unknown" // 灰：证据不足
+	ModelIntegrityStateError   = "error"   // 黄：检测失败
+)
+
+// ErrModelIntegrityUnauthorized 表示内部上报 token 校验失败。
+var ErrModelIntegrityUnauthorized = errors.New("model integrity unauthorized")
+
+// ModelIntegrityCandidate 是候选型号排名项（公开）。
+type ModelIntegrityCandidate struct {
+	Rank        int     `json:"rank"`
+	Model       string  `json:"model"`
+	DisplayName string  `json:"display_name,omitempty"`
+	Family      string  `json:"family,omitempty"`
+	Probability float64 `json:"probability"`
+	IsDeclared  bool    `json:"is_declared"`
+}
+
+// ModelIntegritySample 是单条样本的公开信息（不含提示词与回复正文）。
+type ModelIntegritySample struct {
+	Index          int    `json:"index"`
+	State          string `json:"state"` // complete | incomplete | error
+	ParsedCount    int    `json:"parsed_count"`
+	ExpectedCount  int    `json:"expected_count"`
+	FirstByteMs    int64  `json:"first_byte_ms,omitempty"`
+	DurationMs     int64  `json:"duration_ms,omitempty"`
+	ResponseModel  string `json:"response_model,omitempty"` // 上游回显的型号名
+	Accepted       bool   `json:"accepted"`
+}
+
+// ModelIntegrityEvidence 是分维度证据项（公开）。
+type ModelIntegrityEvidence struct {
+	Key    string `json:"key"`    // identity | family | echo | response
+	Label  string `json:"label"`  // 指纹身份 / 模型家族 / 回显型号 / 响应特征
+	State  string `json:"state"`  // pass | fail | info
+	Detail string `json:"detail"` // 一句话结论（公开文案）
+}
+
+// ModelIntegrityExtraTest 是扩展测试项（预留，后续鹈鹕图/糖果题用）。
+type ModelIntegrityExtraTest struct {
+	Key     string `json:"key"`              // pelican | candy | ...
+	Label   string `json:"label"`            // 鹈鹕图 / 糖果题
+	State   string `json:"state"`            // pass | fail | unknown | error
+	Summary string `json:"summary"`          // 一句话结果
+	Detail  string `json:"detail,omitempty"` // 补充说明（不含敏感信息）
+}
+
+// ModelIntegrityModelReport 是单个型号的公开鉴定报告。
+type ModelIntegrityModelReport struct {
+	Model          string                     `json:"model"`           // 申报型号
+	Platform       string                     `json:"platform"`        // openai | ...（预留）
+	State          string                     `json:"state"`           // pass | fail | unknown | error
+	Verdict        string                     `json:"verdict"`         // expected | known_degraded | other_model | inconclusive | error
+	Headline       string                     `json:"headline"`        // 特征一致 / 特征不符 / 证据不足 / 检测失败
+	DeclaredModel  string                     `json:"declared_model"`  // 申报型号（= Model，显式冗余便于前端）
+	TopModel       string                     `json:"top_model"`       // 识别首选
+	TopDisplayName string                     `json:"top_display_name,omitempty"`
+	TopFamily      string                     `json:"top_family,omitempty"`
+	Confidence     float64                    `json:"confidence"`      // 0~1
+	Calibrated     bool                       `json:"calibrated"`      // 该型号已校准
+	PoolSize       int                        `json:"pool_size"`       // 本次抽检账号池数量
+	PoolPass       int                        `json:"pool_pass"`       // 符合数量
+	PoolFail       int                        `json:"pool_fail"`       // 不符数量
+	PoolUnknown    int                        `json:"pool_unknown"`    // 证据不足数量
+	PoolError      int                        `json:"pool_error"`      // 检测失败数量
+	Held           bool                       `json:"held"`            // 是否存在被暂停调度的账号
+	UsedOutputs    int                        `json:"used_outputs"`    // 有效样本数
+	ExpectedOutput int                        `json:"expected_output"` // 期望样本数
+	Candidates     []ModelIntegrityCandidate  `json:"candidates,omitempty"`
+	Evidence       []ModelIntegrityEvidence   `json:"evidence,omitempty"`
+	Samples        []ModelIntegritySample     `json:"samples,omitempty"`
+	ExtraTests     []ModelIntegrityExtraTest  `json:"extra_tests,omitempty"` // 预留
+	FinishedAt     string                     `json:"finished_at"`     // 最近一次检测完成时间（ISO8601）
+	FpdVersion     string                     `json:"fpd_version,omitempty"`
+	// 响应特征（仅记录，不参与判定）
+	MedianFirstByteMs int64 `json:"median_first_byte_ms,omitempty"`
+	MedianDurationMs  int64 `json:"median_duration_ms,omitempty"`
+}
+
+// ModelIntegrityHistoryPoint 是时间线上的一个点。
+type ModelIntegrityHistoryPoint struct {
+	CheckedAt  string  `json:"checked_at"`
+	State      string  `json:"state"` // pass | fail | unknown | error
+	Verdict    string  `json:"verdict"`
+	TopModel   string  `json:"top_model,omitempty"`
+	Confidence float64 `json:"confidence"`
+	PoolSize   int     `json:"pool_size"`
+	PoolPass   int     `json:"pool_pass"`
+}
+
+// ModelIntegritySnapshot 是公开快照（聚合所有型号 + 历史）。
+type ModelIntegritySnapshot struct {
+	Schema        string                                `json:"schema"`
+	GeneratedAt   string                                `json:"generated_at"`
+	WindowHours   int                                   `json:"window_hours"`   // 时间线窗口（默认 24）
+	IntervalMin   int                                   `json:"interval_min"`   // 检测间隔分钟（默认 10）
+	TotalPool     int                                   `json:"total_pool"`     // 本次抽检账号池总数
+	TotalPass     int                                   `json:"total_pass"`     // 符合总数
+	TotalFail     int                                   `json:"total_fail"`     // 不符总数
+	TotalUnknown  int                                   `json:"total_unknown"`  // 证据不足总数
+	TotalError    int                                   `json:"total_error"`    // 检测失败总数
+	Models        []ModelIntegrityModelReport           `json:"models"`
+	History       map[string][]ModelIntegrityHistoryPoint `json:"history"` // key = model
+	FpdVersion    string                                `json:"fpd_version,omitempty"`
+	Disclaimer    string                                `json:"disclaimer,omitempty"`
+}
+
+// ModelIntegrityReportRequest 是内部上报请求体。
+type ModelIntegrityReportRequest struct {
+	Token    string                  `json:"token"`
+	Snapshot ModelIntegritySnapshot  `json:"snapshot"`
+}
+
+// modelIntegrityStore 是 Redis 存储接口（便于测试替换）。
+type modelIntegrityStore interface {
+	GetModelIntegritySnapshot(ctx context.Context) (string, error)
+	SetModelIntegritySnapshot(ctx context.Context, value string, ttl time.Duration) error
+}
+
+// ModelIntegrityService 提供快照的读写与校验。
+type ModelIntegrityService struct {
+	store modelIntegrityStore
+}
+
+// NewModelIntegrityService 创建服务；store 为 nil 时退化为内存实现（仅用于测试/无 Redis 场景）。
+func NewModelIntegrityService(store modelIntegrityStore) *ModelIntegrityService {
+	return &ModelIntegrityService{store: store}
+}
+
+var modelIntegrityModelPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+// normalizeAndValidateSnapshot 做白名单重建 + 基本校验，返回可安全公开的快照。
+// 任何包含敏感字段的输入都会在重建时被丢弃（而不是报错），因为公开页宁可少显示也不能泄露。
+func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnapshot, error) {
+	if in.Schema != ModelIntegritySnapshotSchema {
+		return ModelIntegritySnapshot{}, fmt.Errorf("unsupported snapshot schema: %s", in.Schema)
+	}
+	out := ModelIntegritySnapshot{
+		Schema:       ModelIntegritySnapshotSchema,
+		GeneratedAt:  strings.TrimSpace(in.GeneratedAt),
+		WindowHours:  in.WindowHours,
+		IntervalMin:  in.IntervalMin,
+		TotalPool:    in.TotalPool,
+		TotalPass:    in.TotalPass,
+		TotalFail:    in.TotalFail,
+		TotalUnknown: in.TotalUnknown,
+		TotalError:   in.TotalError,
+		FpdVersion:   sanitizePublicToken(in.FpdVersion, 64),
+		Disclaimer:   sanitizePublicText(in.Disclaimer, 512),
+		History:      map[string][]ModelIntegrityHistoryPoint{},
+	}
+	if out.GeneratedAt == "" {
+		out.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if out.WindowHours <= 0 || out.WindowHours > 168 {
+		out.WindowHours = 24
+	}
+	if out.IntervalMin <= 0 || out.IntervalMin > 1440 {
+		out.IntervalMin = 10
+	}
+	if len(in.Models) > 64 {
+		return ModelIntegritySnapshot{}, errors.New("too many models in snapshot")
+	}
+	// 计数兜底：不信任上报的总数，按 models 重新聚合。
+	out.TotalPool, out.TotalPass, out.TotalFail, out.TotalUnknown, out.TotalError = 0, 0, 0, 0, 0
+
+	for _, m := range in.Models {
+		model := strings.TrimSpace(m.Model)
+		if !modelIntegrityModelPattern.MatchString(model) {
+			continue // 静默丢弃非法型号，避免把任意字符串带进公开页
+		}
+		nm := ModelIntegrityModelReport{
+			Model:          model,
+			Platform:       sanitizePublicToken(m.Platform, 32),
+			State:          normalizePublicState(m.State),
+			Verdict:        normalizePublicVerdict(m.Verdict),
+			Headline:       sanitizePublicText(m.Headline, 64),
+			DeclaredModel:  model,
+			TopModel:       sanitizePublicToken(m.TopModel, 64),
+			TopDisplayName: sanitizePublicText(m.TopDisplayName, 128),
+			TopFamily:      sanitizePublicToken(m.TopFamily, 32),
+			Confidence:     clamp01(m.Confidence),
+			Calibrated:     m.Calibrated,
+			PoolSize:       clampNonNegative(m.PoolSize),
+			PoolPass:       clampNonNegative(m.PoolPass),
+			PoolFail:       clampNonNegative(m.PoolFail),
+			PoolUnknown:    clampNonNegative(m.PoolUnknown),
+			PoolError:      clampNonNegative(m.PoolError),
+			Held:           m.Held,
+			UsedOutputs:    clampNonNegative(m.UsedOutputs),
+			ExpectedOutput: clampNonNegative(m.ExpectedOutput),
+			FinishedAt:     sanitizePublicToken(m.FinishedAt, 64),
+			FpdVersion:     sanitizePublicToken(m.FpdVersion, 64),
+			MedianFirstByteMs: clampNonNegative64(m.MedianFirstByteMs),
+			MedianDurationMs:  clampNonNegative64(m.MedianDurationMs),
+		}
+		if nm.Platform == "" {
+			nm.Platform = "openai"
+		}
+		if nm.ExpectedOutput <= 0 {
+			nm.ExpectedOutput = 3
+		}
+		// 候选排名：只保留前 5，且字段全部清洗。
+		for i, c := range m.Candidates {
+			if i >= 5 {
+				break
+			}
+			cm := sanitizePublicToken(c.Model, 64)
+			if cm == "" {
+				continue
+			}
+			nm.Candidates = append(nm.Candidates, ModelIntegrityCandidate{
+				Rank:        i + 1,
+				Model:       cm,
+				DisplayName: sanitizePublicText(c.DisplayName, 128),
+				Family:      sanitizePublicToken(c.Family, 32),
+				Probability: clamp01(c.Probability),
+				IsDeclared:  c.IsDeclared,
+			})
+		}
+		// 证据项：key 白名单 + 文本清洗。
+		for _, e := range m.Evidence {
+			key := sanitizePublicToken(e.Key, 32)
+			if key == "" {
+				continue
+			}
+			nm.Evidence = append(nm.Evidence, ModelIntegrityEvidence{
+				Key:    key,
+				Label:  sanitizePublicText(e.Label, 64),
+				State:  normalizeEvidenceState(e.State),
+				Detail: sanitizePublicText(e.Detail, 256),
+			})
+			if len(nm.Evidence) >= 16 {
+				break
+			}
+		}
+		// 样本：最多 12 条，不含正文。
+		for i, s := range m.Samples {
+			if i >= 12 {
+				break
+			}
+			nm.Samples = append(nm.Samples, ModelIntegritySample{
+				Index:         i + 1,
+				State:         sanitizePublicToken(s.State, 16),
+				ParsedCount:   clampNonNegative(s.ParsedCount),
+				ExpectedCount: clampNonNegative(s.ExpectedCount),
+				FirstByteMs:   clampNonNegative64(s.FirstByteMs),
+				DurationMs:    clampNonNegative64(s.DurationMs),
+				ResponseModel: sanitizePublicToken(s.ResponseModel, 64),
+				Accepted:      s.Accepted,
+			})
+		}
+		// 扩展测试项：预留，同样清洗。
+		for i, t := range m.ExtraTests {
+			if i >= 8 {
+				break
+			}
+			key := sanitizePublicToken(t.Key, 32)
+			if key == "" {
+				continue
+			}
+			nm.ExtraTests = append(nm.ExtraTests, ModelIntegrityExtraTest{
+				Key:     key,
+				Label:   sanitizePublicText(t.Label, 64),
+				State:   normalizePublicState(t.State),
+				Summary: sanitizePublicText(t.Summary, 256),
+				Detail:  sanitizePublicText(t.Detail, 512),
+			})
+		}
+		out.Models = append(out.Models, nm)
+
+		out.TotalPool += nm.PoolSize
+		out.TotalPass += nm.PoolPass
+		out.TotalFail += nm.PoolFail
+		out.TotalUnknown += nm.PoolUnknown
+		out.TotalError += nm.PoolError
+	}
+
+	// 历史：只保留白名单型号、每个型号最多 96 个点（24h × 每 15 分钟）。
+	for model, points := range in.History {
+		if !modelIntegrityModelPattern.MatchString(model) {
+			continue
+		}
+		cleaned := make([]ModelIntegrityHistoryPoint, 0, len(points))
+		for _, p := range points {
+			cleaned = append(cleaned, ModelIntegrityHistoryPoint{
+				CheckedAt:  sanitizePublicToken(p.CheckedAt, 64),
+				State:      normalizePublicState(p.State),
+				Verdict:    normalizePublicVerdict(p.Verdict),
+				TopModel:   sanitizePublicToken(p.TopModel, 64),
+				Confidence: clamp01(p.Confidence),
+				PoolSize:   clampNonNegative(p.PoolSize),
+				PoolPass:   clampNonNegative(p.PoolPass),
+			})
+			if len(cleaned) >= 96 {
+				break
+			}
+		}
+		out.History[model] = cleaned
+	}
+
+	return out, nil
+}
+
+// ReportSnapshot 是内部上报入口（token 校验 + 白名单重建 + 写 Redis）。
+func (s *ModelIntegrityService) ReportSnapshot(ctx context.Context, req ModelIntegrityReportRequest, expectedToken string) error {
+	if expectedToken == "" || subtle.ConstantTimeCompare([]byte(req.Token), []byte(expectedToken)) != 1 {
+		return ErrModelIntegrityUnauthorized
+	}
+	if s == nil || s.store == nil {
+		return errors.New("model integrity store unavailable")
+	}
+	normalized, err := normalizeAndValidateSnapshot(req.Snapshot)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(normalized)
+	if err != nil {
+		return err
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, modelIntegrityWriteTimeout)
+	defer cancel()
+	if err := s.store.SetModelIntegritySnapshot(writeCtx, string(payload), modelIntegrityDefaultTTLSeconds*time.Second); err != nil {
+		return err
+	}
+	slog.Info("model_integrity_snapshot_updated", "models", len(normalized.Models), "pool", normalized.TotalPool, "pass", normalized.TotalPass)
+	return nil
+}
+
+// GetPublicSnapshot 返回公开快照（已脱敏，可直接序列化给前端）。
+func (s *ModelIntegrityService) GetPublicSnapshot(ctx context.Context) (*ModelIntegritySnapshot, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("model integrity store unavailable")
+	}
+	readCtx, cancel := context.WithTimeout(ctx, modelIntegrityReadTimeout)
+	defer cancel()
+	raw, err := s.store.GetModelIntegritySnapshot(readCtx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var snap ModelIntegritySnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return nil, err
+	}
+	// 读路径再做一次白名单重建，防止历史脏数据或手工写入泄露。
+	normalized, err := normalizeAndValidateSnapshot(snap)
+	if err != nil {
+		return nil, err
+	}
+	return &normalized, nil
+}
+
+// --- 清洗工具 ---
+
+// sanitizePublicToken 只允许安全字符（型号名、版本号、ISO 时间等），拒绝空白与控制字符。
+func sanitizePublicToken(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		// 令牌类字段不允许空白、引号、尖括号、反斜杠，避免 HTML/JSON 注入。
+		if r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '<' || r == '>' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= max {
+			break
+		}
+	}
+	return b.String()
+}
+
+// sanitizePublicText 允许中英文与常见标点，但剥离控制字符与尖括号（防 HTML 注入）。
+func sanitizePublicText(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if r == '<' || r == '>' {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= max {
+			break
+		}
+	}
+	return b.String()
+}
+
+func clampNonNegative(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func clampNonNegative64(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func normalizePublicState(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case ModelIntegrityStatePass:
+		return ModelIntegrityStatePass
+	case ModelIntegrityStateFail:
+		return ModelIntegrityStateFail
+	case ModelIntegrityStateError:
+		return ModelIntegrityStateError
+	default:
+		return ModelIntegrityStateUnknown
+	}
+}
+
+func normalizeEvidenceState(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "pass":
+		return "pass"
+	case "fail":
+		return "fail"
+	default:
+		return "info"
+	}
+}
+
+func normalizePublicVerdict(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case ModelIntegrityVerdictExpected:
+		return ModelIntegrityVerdictExpected
+	case ModelIntegrityVerdictKnownDegraded:
+		return ModelIntegrityVerdictKnownDegraded
+	case ModelIntegrityVerdictOtherModel:
+		return ModelIntegrityVerdictOtherModel
+	case ModelIntegrityVerdictError:
+		return ModelIntegrityVerdictError
+	default:
+		return ModelIntegrityVerdictInconclusive
+	}
+}

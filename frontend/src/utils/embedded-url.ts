@@ -21,6 +21,24 @@ export function buildEmbeddedUrl(
   lang?: string,
 ): string {
   if (!baseUrl) return baseUrl
+
+  // Same-origin relative paths (e.g. /model-integrity) don't need token/user_id
+  // injection — the page is served by the same backend and uses fetch() with
+  // credentials, not URL-based auth. Only pass theme/lang for convenience.
+  if (baseUrl.startsWith('/')) {
+    try {
+      const url = new URL(baseUrl, window.location.origin)
+      url.searchParams.set(EMBEDDED_THEME_QUERY_KEY, theme)
+      if (lang) {
+        url.searchParams.set(EMBEDDED_LANG_QUERY_KEY, lang)
+      }
+      url.searchParams.set(EMBEDDED_UI_MODE_QUERY_KEY, EMBEDDED_UI_MODE_VALUE)
+      return url.toString()
+    } catch {
+      return baseUrl
+    }
+  }
+
   try {
     const url = new URL(baseUrl)
     if (userId) {

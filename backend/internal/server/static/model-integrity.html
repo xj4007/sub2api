@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>模型指纹智商检测</title>
+<style>
+:root {
+  --bg: #f8fafc;
+  --card: #ffffff;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --text-secondary: #64748b;
+  --text-muted: #94a3b8;
+  --green: #10b981;
+  --green-bg: #ecfdf5;
+  --green-border: #a7f3d0;
+  --red: #ef4444;
+  --red-bg: #fef2f2;
+  --red-border: #fecaca;
+  --yellow: #f59e0b;
+  --yellow-bg: #fffbeb;
+  --yellow-border: #fde68a;
+  --gray: #94a3b8;
+  --gray-bg: #f8fafc;
+  --gray-border: #e2e8f0;
+  --accent: #14b8a6;
+  --accent-bg: #f0fdfa;
+  --radius: 12px;
+  --shadow: 0 1px 3px rgba(0,0,0,0.06);
+}
+html.dark {
+  --bg: #0f172a;
+  --card: #1e293b;
+  --border: #334155;
+  --text: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --green: #34d399;
+  --green-bg: #064e3b20;
+  --green-border: #065f46;
+  --red: #f87171;
+  --red-bg: #7f1d1d20;
+  --red-border: #991b1b;
+  --yellow: #fbbf24;
+  --yellow-bg: #78350f20;
+  --yellow-border: #92400e;
+  --gray: #64748b;
+  --gray-bg: #1e293b;
+  --gray-border: #334155;
+  --accent: #2dd4bf;
+  --accent-bg: #134e4a20;
+  --shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.6;
+  padding: 20px;
+  transition: background 0.3s, color 0.3s;
+}
+.container { max-width: 860px; margin: 0 auto; }
+.header { margin-bottom: 24px; }
+.header h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 10px; }
+.header h1 .icon { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-bg); border-radius: 8px; font-size: 16px; }
+.header .meta { color: var(--text-secondary); font-size: 13px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.header .meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block; }
+.header .meta .dot.loading { background: var(--yellow); animation: pulse 1.5s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+/* Summary bar */
+.summary-bar {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow);
+}
+.summary-bar .stat { display: flex; align-items: center; gap: 8px; }
+.summary-bar .stat .num { font-size: 24px; font-weight: 700; }
+.summary-bar .stat .label { font-size: 12px; color: var(--text-secondary); }
+.summary-bar .stat.pass .num { color: var(--green); }
+.summary-bar .stat.fail .num { color: var(--red); }
+.summary-bar .stat.unknown .num { color: var(--gray); }
+.summary-bar .stat.error .num { color: var(--yellow); }
+.summary-bar .divider { width: 1px; height: 32px; background: var(--border); }
+.summary-bar .action-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--red-bg);
+  border: 1px solid var(--red-border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  display: none;
+}
+.summary-bar .action-note.visible { display: block; }
+
+/* Model card */
+.model-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 16px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.model-card .card-header {
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.model-card .card-header .left { display: flex; align-items: center; gap: 12px; }
+.model-card .card-header .model-name { font-size: 17px; font-weight: 600; font-family: "SF Mono", "Fira Code", monospace; }
+.model-card .card-header .platform-tag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 500;
+}
+.model-card .card-header .verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 20px;
+}
+.verdict-badge.pass { background: var(--green-bg); color: var(--green); border: 1px solid var(--green-border); }
+.verdict-badge.fail { background: var(--red-bg); color: var(--red); border: 1px solid var(--red-border); }
+.verdict-badge.unknown { background: var(--gray-bg); color: var(--gray); border: 1px solid var(--gray-border); }
+.verdict-badge.error { background: var(--yellow-bg); color: var(--yellow); border: 1px solid var(--yellow-border); }
+.verdict-badge .badge-dot { width: 7px; height: 7px; border-radius: 50%; }
+.verdict-badge.pass .badge-dot { background: var(--green); }
+.verdict-badge.fail .badge-dot { background: var(--red); }
+.verdict-badge.unknown .badge-dot { background: var(--gray); }
+.verdict-badge.error .badge-dot { background: var(--yellow); }
+
+.model-card .card-sub {
+  padding: 0 20px 14px;
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.model-card .card-sub .item { display: flex; align-items: center; gap: 4px; }
+.model-card .card-sub .item strong { color: var(--text); font-weight: 600; }
+
+/* Timeline */
+.timeline-section { padding: 0 20px 16px; }
+.timeline-section .section-label { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-weight: 500; }
+.timeline {
+  display: flex;
+  gap: 2px;
+  height: 28px;
+  align-items: flex-end;
+}
+.timeline .tick {
+  flex: 1;
+  min-width: 4px;
+  max-width: 12px;
+  height: 100%;
+  border-radius: 3px;
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.15s;
+}
+.timeline .tick:hover { transform: scaleY(1.15); }
+.timeline .tick.pass { background: var(--green); }
+.timeline .tick.fail { background: var(--red); }
+.timeline .tick.unknown { background: var(--gray); opacity: 0.5; }
+.timeline .tick.error { background: var(--yellow); }
+.timeline .tick.empty { background: var(--gray-border); opacity: 0.3; }
+.timeline-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+/* Tooltip */
+.tooltip {
+  position: fixed;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 12px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.12);
+  z-index: 1000;
+  pointer-events: none;
+  max-width: 280px;
+  display: none;
+}
+.tooltip.visible { display: block; }
+.tooltip .tt-time { font-weight: 600; margin-bottom: 4px; }
+.tooltip .tt-row { color: var(--text-secondary); margin-top: 2px; }
+
+/* Expandable report */
+.report-toggle {
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 500;
+  transition: background 0.15s;
+  user-select: none;
+}
+.report-toggle:hover { background: var(--accent-bg); }
+.report-toggle .arrow { transition: transform 0.2s; font-size: 11px; }
+.report-toggle.open .arrow { transform: rotate(180deg); }
+
+.report-body {
+  display: none;
+  border-top: 1px solid var(--border);
+  padding: 20px;
+}
+.report-body.open { display: block; }
+
+/* Evidence section */
+.evidence-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+@media (max-width: 640px) { .evidence-grid { grid-template-columns: 1fr; } }
+.evidence-item {
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.evidence-item .ev-header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.evidence-item .ev-label { font-size: 13px; font-weight: 600; }
+.evidence-item .ev-badge {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-weight: 500;
+}
+.ev-badge.pass { background: var(--green-bg); color: var(--green); }
+.ev-badge.fail { background: var(--red-bg); color: var(--red); }
+.ev-badge.info { background: var(--gray-bg); color: var(--text-secondary); }
+.evidence-item .ev-detail { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
+
+/* Candidates table */
+.candidates-section { margin-bottom: 20px; }
+.candidates-section .section-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.candidate-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  margin-bottom: 6px;
+  background: var(--bg);
+  font-size: 13px;
+}
+.candidate-row.declared { border-color: var(--accent); background: var(--accent-bg); }
+.candidate-row .rank { font-weight: 700; width: 24px; text-align: center; color: var(--text-muted); }
+.candidate-row .cand-model { font-family: "SF Mono", "Fira Code", monospace; font-weight: 500; flex: 1; }
+.candidate-row .cand-family { color: var(--text-secondary); font-size: 12px; }
+.candidate-row .cand-prob { font-weight: 600; min-width: 60px; text-align: right; }
+.candidate-row .declared-tag { font-size: 10px; background: var(--accent); color: #fff; padding: 1px 6px; border-radius: 4px; }
+
+/* Samples */
+.samples-section .section-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.sample-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.sample-row:last-child { border-bottom: none; }
+.sample-row .s-idx { font-weight: 600; width: 20px; }
+.sample-row .s-state { min-width: 40px; }
+.sample-row .s-state.ok { color: var(--green); }
+.sample-row .s-state.bad { color: var(--red); }
+.sample-row .s-count { font-family: monospace; }
+.sample-row .s-latency { margin-left: auto; font-family: monospace; font-size: 11px; }
+
+/* Response features */
+.response-features {
+  margin-top: 16px;
+  padding: 14px;
+  background: var(--bg);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.response-features .rf-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.response-features .rf-note { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
+.response-features .rf-data { font-size: 12px; color: var(--text-secondary); display: flex; gap: 16px; flex-wrap: wrap; }
+
+/* Footer */
+.footer {
+  text-align: center;
+  padding: 20px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.8;
+}
+.footer a { color: var(--accent); text-decoration: none; }
+
+/* Empty / error state */
+.empty-state {
+  text-align: center;
+  padding: 60px 20px;
+  color: var(--text-muted);
+}
+.empty-state .icon { font-size: 40px; margin-bottom: 12px; }
+.empty-state .title { font-size: 16px; font-weight: 600; margin-bottom: 6px; color: var(--text-secondary); }
+.empty-state .desc { font-size: 13px; }
+
+/* Refresh indicator */
+.refresh-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.refresh-bar .refresh-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 12px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  transition: all 0.15s;
+}
+.refresh-bar .refresh-btn:hover { background: var(--card); color: var(--text); }
+
+/* Extra tests placeholder */
+.extra-tests { margin-top: 16px; }
+.extra-test-item {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.extra-test-item .et-state { font-weight: 600; }
+.extra-test-item .et-state.pass { color: var(--green); }
+.extra-test-item .et-state.fail { color: var(--red); }
+.extra-test-item .et-state.unknown { color: var(--gray); }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--gray-border); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1><span class="icon">🔬</span> 模型指纹智商检测</h1>
+    <div class="meta">
+      <span><span class="dot" id="statusDot"></span> <span id="statusText">加载中…</span></span>
+      <span id="lastUpdate"></span>
+      <span id="intervalInfo"></span>
+    </div>
+  </div>
+
+  <div class="refresh-bar">
+    <span id="refreshInfo">每 60 秒自动刷新</span>
+    <button class="refresh-btn" onclick="loadData()">↻ 立即刷新</button>
+  </div>
+
+  <div id="summaryBar" class="summary-bar" style="display:none">
+    <div class="stat">
+      <div><div class="num" id="statPool">0</div><div class="label">抽检账号池</div></div>
+    </div>
+    <div class="divider"></div>
+    <div class="stat pass">
+      <div><div class="num" id="statPass">0</div><div class="label">符合</div></div>
+    </div>
+    <div class="stat fail">
+      <div><div class="num" id="statFail">0</div><div class="label">不符</div></div>
+    </div>
+    <div class="stat unknown">
+      <div><div class="num" id="statUnknown">0</div><div class="label">证据不足</div></div>
+    </div>
+    <div class="stat error">
+      <div><div class="num" id="statError">0</div><div class="label">检测失败</div></div>
+    </div>
+    <div class="action-note" id="actionNote">不符账号已自动暂停调度</div>
+  </div>
+
+  <div id="modelsContainer"></div>
+
+  <div id="emptyState" class="empty-state" style="display:none">
+    <div class="icon">📡</div>
+    <div class="title">暂无检测数据</div>
+    <div class="desc">检测任务尚未上报数据，请稍后再来查看。</div>
+  </div>
+
+  <div class="footer">
+    <p>本页面展示本站模型指纹检测结果，所有检测均为真实发起、真实记录。</p>
+    <p>检测基于 <a href="https://lm.ikale.io" target="_blank" rel="noopener">Dubias</a> 模型指纹库，结果为统计参考，不构成绝对真伪判定。</p>
+    <p id="fpdVersion"></p>
+  </div>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+(function() {
+  const API_URL = '/api/v1/public/model-integrity';
+  const REFRESH_INTERVAL = 60000; // 60s
+  let snapshot = null;
+  let refreshTimer = null;
+  let expandedCards = {};
+
+  // Theme detection from parent frame
+  function detectTheme() {
+    try {
+      // Try to read parent frame's theme
+      if (window.parent && window.parent.document) {
+        return window.parent.document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+      }
+    } catch(e) {}
+    // Fallback: check URL params or system preference
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('theme') === 'dark') return 'dark';
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+    return 'light';
+  }
+
+  function applyTheme() {
+    const theme = detectTheme();
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }
+
+  applyTheme();
+  // Re-check theme periodically (parent frame might change)
+  setInterval(applyTheme, 2000);
+
+  function stateLabel(state) {
+    switch(state) {
+      case 'pass': return '特征一致';
+      case 'fail': return '特征不符';
+      case 'unknown': return '证据不足';
+      case 'error': return '检测失败';
+      default: return '未知';
+    }
+  }
+
+  function stateBadgeClass(state) {
+    return state || 'unknown';
+  }
+
+  function verdictLabel(verdict) {
+    switch(verdict) {
+      case 'expected': return '特征一致';
+      case 'known_degraded': return '命中已知降级模型';
+      case 'other_model': return '识别为其他型号';
+      case 'inconclusive': return '证据不足';
+      case 'error': return '检测失败';
+      default: return '未知';
+    }
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '—';
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+    } catch(e) { return iso; }
+  }
+
+  function formatTimeFull(iso) {
+    if (!iso) return '—';
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    } catch(e) { return iso; }
+  }
+
+  function formatPercent(v) {
+    if (v == null || isNaN(v)) return '—';
+    return (v * 100).toFixed(1) + '%';
+  }
+
+  function formatMs(ms) {
+    if (!ms || ms <= 0) return '—';
+    if (ms < 1000) return ms + 'ms';
+    return (ms / 1000).toFixed(1) + 's';
+  }
+
+  function escHtml(s) {
+    if (!s) return '';
+    const d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+
+  function renderSummary(snap) {
+    const bar = document.getElementById('summaryBar');
+    if (!snap || !snap.models || snap.models.length === 0) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    document.getElementById('statPool').textContent = snap.total_pool || 0;
+    document.getElementById('statPass').textContent = snap.total_pass || 0;
+    document.getElementById('statFail').textContent = snap.total_fail || 0;
+    document.getElementById('statUnknown').textContent = snap.total_unknown || 0;
+    document.getElementById('statError').textContent = snap.total_error || 0;
+
+    const note = document.getElementById('actionNote');
+    if ((snap.total_fail || 0) > 0) {
+      note.classList.add('visible');
+      const heldModels = snap.models.filter(m => m.held).length;
+      note.textContent = '不符账号已自动暂停调度' + (heldModels > 0 ? `（${heldModels} 个型号受影响）` : '');
+    } else {
+      note.classList.remove('visible');
+    }
+  }
+
+  function renderTimeline(model, history) {
+    const points = history[model] || [];
+    if (points.length === 0) return '<div class="timeline-section"><div class="section-label">暂无历史记录</div></div>';
+
+    // Show up to 96 points (24h at 15min intervals)
+    const maxPoints = 96;
+    const display = points.slice(-maxPoints);
+
+    let ticksHtml = '';
+    display.forEach((p, i) => {
+      ticksHtml += `<div class="tick ${escHtml(p.state)}" data-idx="${i}" data-model="${escHtml(model)}" `
+        + `data-time="${escHtml(p.checked_at)}" data-state="${escHtml(p.state)}" `
+        + `data-verdict="${escHtml(p.verdict)}" data-top="${escHtml(p.top_model || '')}" `
+        + `data-conf="${p.confidence || 0}" data-pool="${p.pool_size || 0}" data-pass="${p.pool_pass || 0}">`
+        + `</div>`;
+    });
+
+    const firstTime = display.length > 0 ? formatTime(display[0].checked_at) : '';
+    const lastTime = display.length > 0 ? formatTime(display[display.length - 1].checked_at) : '';
+
+    return `
+      <div class="timeline-section">
+        <div class="section-label">近 ${display.length > 48 ? Math.round(display.length * 15 / 60) + ' 小时' : '24 小时'}检测记录（${display.length} 次）</div>
+        <div class="timeline">${ticksHtml}</div>
+        <div class="timeline-labels"><span>${firstTime}</span><span>${lastTime}</span></div>
+      </div>
+    `;
+  }
+
+  function renderCandidates(candidates) {
+    if (!candidates || candidates.length === 0) return '';
+    let html = '<div class="candidates-section"><div class="section-title">候选型号排名</div>';
+    candidates.forEach(c => {
+      html += `<div class="candidate-row ${c.is_declared ? 'declared' : ''}">
+        <span class="rank">#${c.rank}</span>
+        <span class="cand-model">${escHtml(c.display_name || c.model)}</span>
+        ${c.is_declared ? '<span class="declared-tag">申报型号</span>' : ''}
+        ${c.family ? `<span class="cand-family">${escHtml(c.family)}</span>` : ''}
+        <span class="cand-prob">${formatPercent(c.probability)}</span>
+      </div>`;
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function renderEvidence(evidence) {
+    if (!evidence || evidence.length === 0) return '';
+    let html = '<div style="margin-bottom:16px"><div class="section-title" style="font-size:14px;font-weight:600;margin-bottom:10px">分维度证据</div><div class="evidence-grid">';
+    evidence.forEach(e => {
+      const stateCls = e.state === 'pass' ? 'pass' : e.state === 'fail' ? 'fail' : 'info';
+      const stateTxt = e.state === 'pass' ? '符合' : e.state === 'fail' ? '不符' : '仅记录';
+      html += `<div class="evidence-item">
+        <div class="ev-header">
+          <span class="ev-label">${escHtml(e.label)}</span>
+          <span class="ev-badge ${stateCls}">${stateTxt}</span>
+        </div>
+        <div class="ev-detail">${escHtml(e.detail)}</div>
+      </div>`;
+    });
+    html += '</div></div>';
+    return html;
+  }
+
+  function renderSamples(samples) {
+    if (!samples || samples.length === 0) return '';
+    let html = '<div class="samples-section"><div class="section-title">采样明细</div>';
+    samples.forEach(s => {
+      const ok = s.state === 'complete' && s.accepted;
+      html += `<div class="sample-row">
+        <span class="s-idx">#${s.index}</span>
+        <span class="s-state ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'} ${escHtml(s.state)}</span>
+        <span class="s-count">${s.parsed_count}/${s.expected_count} 项</span>
+        ${s.response_model ? `<span style="color:var(--text-muted)">回显: ${escHtml(s.response_model)}</span>` : ''}
+        <span class="s-latency">${s.first_byte_ms ? 'TTFT ' + formatMs(s.first_byte_ms) : ''}${s.duration_ms ? ' · ' + formatMs(s.duration_ms) : ''}</span>
+      </div>`;
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function renderExtraTests(tests) {
+    if (!tests || tests.length === 0) return '';
+    let html = '<div class="extra-tests"><div class="section-title" style="font-size:14px;font-weight:600;margin-bottom:10px">其他检测项</div>';
+    tests.forEach(t => {
+      const stateCls = t.state === 'pass' ? 'pass' : t.state === 'fail' ? 'fail' : 'unknown';
+      const stateTxt = t.state === 'pass' ? '✓ 通过' : t.state === 'fail' ? '✗ 未通过' : '— 未知';
+      html += `<div class="extra-test-item">
+        <span class="et-state ${stateCls}">${stateTxt}</span>
+        <span style="font-weight:600">${escHtml(t.label)}</span>
+        <span style="color:var(--text-secondary)">${escHtml(t.summary)}</span>
+      </div>`;
+      if (t.detail) {
+        html += `<div style="font-size:12px;color:var(--text-muted);padding:0 14px 8px">${escHtml(t.detail)}</div>`;
+      }
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function renderModelCard(m, history) {
+    const isOpen = expandedCards[m.model] || false;
+    const state = m.state || 'unknown';
+
+    let reportHtml = '';
+    if (isOpen) {
+      reportHtml = `<div class="report-body open">
+        ${renderEvidence(m.evidence)}
+        ${renderCandidates(m.candidates)}
+        ${renderSamples(m.samples)}
+        ${m.median_first_byte_ms ? `
+        <div class="response-features">
+          <div class="rf-title">响应特征</div>
+          <div class="rf-note">仅记录，不参与判定</div>
+          <div class="rf-data">
+            <span>首字中位 ${formatMs(m.median_first_byte_ms)}</span>
+            <span>完成中位 ${formatMs(m.median_duration_ms)}</span>
+          </div>
+        </div>` : ''}
+        ${renderExtraTests(m.extra_tests)}
+      </div>`;
+    }
+
+    return `<div class="model-card">
+      <div class="card-header">
+        <div class="left">
+          <span class="model-name">${escHtml(m.model)}</span>
+          <span class="platform-tag">${escHtml(m.platform || 'openai')}</span>
+        </div>
+        <span class="verdict-badge ${stateBadgeClass(state)}">
+          <span class="badge-dot"></span>
+          ${escHtml(m.headline || stateLabel(state))}
+        </span>
+      </div>
+      <div class="card-sub">
+        <span class="item">申报 <strong>${escHtml(m.declared_model || m.model)}</strong></span>
+        <span class="item">识别 <strong>${escHtml(m.top_display_name || m.top_model || '—')}</strong></span>
+        <span class="item">置信度 <strong>${formatPercent(m.confidence)}</strong></span>
+        <span class="item">有效样本 <strong>${m.used_outputs}/${m.expected_output}</strong></span>
+        ${m.calibrated ? '<span class="item" style="color:var(--green)">✓ 已校准</span>' : ''}
+        ${m.held ? '<span class="item" style="color:var(--red)">⏸ 已暂停调度</span>' : ''}
+      </div>
+      <div class="card-sub" style="padding-top:0;font-size:12px;color:var(--text-muted)">
+        <span>账号池 ${m.pool_size} 个</span>
+        <span style="color:var(--green)">符合 ${m.pool_pass}</span>
+        ${m.pool_fail > 0 ? `<span style="color:var(--red)">不符 ${m.pool_fail}</span>` : ''}
+        ${m.pool_unknown > 0 ? `<span style="color:var(--gray)">证据不足 ${m.pool_unknown}</span>` : ''}
+        ${m.pool_error > 0 ? `<span style="color:var(--yellow)">失败 ${m.pool_error}</span>` : ''}
+        <span style="margin-left:auto">完成于 ${formatTime(m.finished_at)}</span>
+      </div>
+      ${renderTimeline(m.model, history)}
+      <div class="report-toggle ${isOpen ? 'open' : ''}" onclick="toggleReport('${escHtml(m.model)}')">
+        <span>${isOpen ? '收起' : '展开'}鉴定报告</span>
+        <span class="arrow">▼</span>
+      </div>
+      ${reportHtml}
+    </div>`;
+  }
+
+  window.toggleReport = function(model) {
+    expandedCards[model] = !expandedCards[model];
+    renderModels();
+  };
+
+  function renderModels() {
+    const container = document.getElementById('modelsContainer');
+    const emptyState = document.getElementById('emptyState');
+
+    if (!snapshot || !snapshot.models || snapshot.models.length === 0) {
+      container.innerHTML = '';
+      emptyState.style.display = 'block';
+      return;
+    }
+
+    emptyState.style.display = 'none';
+    let html = '';
+    snapshot.models.forEach(m => {
+      html += renderModelCard(m, snapshot.history || {});
+    });
+    container.innerHTML = html;
+
+    // Attach tooltip events
+    container.querySelectorAll('.tick').forEach(tick => {
+      tick.addEventListener('mouseenter', showTooltip);
+      tick.addEventListener('mouseleave', hideTooltip);
+      tick.addEventListener('touchstart', showTooltip, { passive: true });
+    });
+  }
+
+  // Tooltip
+  const tooltip = document.getElementById('tooltip');
+  function showTooltip(e) {
+    const el = e.currentTarget;
+    const time = el.dataset.time;
+    const state = el.dataset.state;
+    const verdict = el.dataset.verdict;
+    const top = el.dataset.top;
+    const conf = parseFloat(el.dataset.conf);
+    const pool = el.dataset.pool;
+    const pass = el.dataset.pass;
+
+    tooltip.innerHTML = `
+      <div class="tt-time">${formatTimeFull(time)}</div>
+      <div class="tt-row">${stateLabel(state)} · ${verdictLabel(verdict)}</div>
+      ${top ? `<div class="tt-row">识别: ${escHtml(top)}</div>` : ''}
+      ${conf > 0 ? `<div class="tt-row">置信度: ${formatPercent(conf)}</div>` : ''}
+      ${pool > 0 ? `<div class="tt-row">账号池: ${pass}/${pool} 符合</div>` : ''}
+    `;
+    tooltip.classList.add('visible');
+
+    const rect = el.getBoundingClientRect();
+    const ttRect = tooltip.getBoundingClientRect();
+    let left = rect.left + rect.width / 2 - ttRect.width / 2;
+    let top = rect.top - ttRect.height - 8;
+    if (left < 8) left = 8;
+    if (left + ttRect.width > window.innerWidth - 8) left = window.innerWidth - ttRect.width - 8;
+    if (top < 8) top = rect.bottom + 8;
+    tooltip.style.left = left + 'px';
+    tooltip.style.top = top + 'px';
+  }
+
+  function hideTooltip() {
+    tooltip.classList.remove('visible');
+  }
+
+  async function loadData() {
+    const dot = document.getElementById('statusDot');
+    const text = document.getElementById('statusText');
+    dot.className = 'dot loading';
+    text.textContent = '加载中…';
+
+    try {
+      const resp = await fetch(API_URL);
+      const json = await resp.json();
+      if (json.code === 0 && json.data) {
+        if (json.data.available === false) {
+          snapshot = null;
+          document.getElementById('lastUpdate').textContent = '';
+          document.getElementById('intervalInfo').textContent = '';
+        } else {
+          snapshot = json.data;
+          document.getElementById('lastUpdate').textContent = '最近更新 ' + formatTimeFull(snapshot.generated_at);
+          document.getElementById('intervalInfo').textContent = '每 ' + (snapshot.interval_min || 10) + ' 分钟自动检测';
+          if (snapshot.fpd_version) {
+            document.getElementById('fpdVersion').textContent = '检测库版本: fpd ' + snapshot.fpd_version;
+          }
+        }
+        dot.className = 'dot';
+        text.textContent = '运行中';
+      } else {
+        throw new Error(json.message || 'unknown');
+      }
+    } catch(e) {
+      dot.className = 'dot';
+      dot.style.background = 'var(--red)';
+      text.textContent = '获取数据失败';
+      console.error('Failed to load model integrity data:', e);
+    }
+
+    renderSummary(snapshot);
+    renderModels();
+  }
+
+  // Initial load
+  loadData();
+  // Auto refresh
+  refreshTimer = setInterval(loadData, REFRESH_INTERVAL);
+
+  // Update countdown
+  let countdown = REFRESH_INTERVAL / 1000;
+  setInterval(() => {
+    countdown--;
+    if (countdown <= 0) countdown = REFRESH_INTERVAL / 1000;
+    document.getElementById('refreshInfo').textContent = countdown + ' 秒后自动刷新';
+  }, 1000);
+})();
+</script>
+</body>
+</html>

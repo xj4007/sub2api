@@ -129,10 +129,20 @@ func registerRoutes(
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)
 	routes.RegisterOpenAIDegradeGuardRoutes(v1, h)
+	routes.RegisterModelIntegrityRoutes(r, v1, h)
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, settingService, panelRateLimiter, redisClient)
 
 	handler.RegisterPageRoutes(v1, cfg.Pricing.DataDir, gin.HandlerFunc(jwtAuth), gin.HandlerFunc(adminAuth), settingService)
+
+	// 注入 ModelIntegrity handler 的 tokenGetter 和公开页面 HTML。
+	// tokenGetter 复用 degrade guard 的 api_token（同一内部通道）。
+	if h.ModelIntegrity != nil && h.Admin != nil && h.Admin.Account != nil {
+		h.ModelIntegrity.SetTokenGetter(func(c *gin.Context) string {
+			return h.Admin.Account.OpenAIDegradeGuardAPIToken(c)
+		})
+		h.ModelIntegrity.SetPageHTML(modelIntegrityPageHTML)
+	}
 }

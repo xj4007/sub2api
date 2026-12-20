@@ -1304,6 +1304,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 					response.BadRequest(c, "Custom menu item markdown slug cannot be empty (use md:slug format)")
 					return
 				}
+			} else if strings.HasPrefix(urlTrimmed, "/") {
+				// Same-origin relative path mode: e.g. /model-integrity
+				// These are served by the backend itself, so no absolute URL needed.
+				if len(item.URL) > maxMenuItemURLLen {
+					response.BadRequest(c, "Custom menu item URL is too long (max 2048 characters)")
+					return
+				}
 			} else {
 				if urlTrimmed == "" {
 					response.BadRequest(c, "Custom menu item URL is required (use md:slug for markdown pages)")

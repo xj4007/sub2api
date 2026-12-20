@@ -530,6 +530,12 @@ func ProvideRateLimitService(
 	return svc
 }
 
+// ProvideModelIntegrityService creates the ModelIntegrityService backed by Redis.
+func ProvideModelIntegrityService(tempUnschedCache TempUnschedCache) *ModelIntegrityService {
+	store, _ := tempUnschedCache.(modelIntegrityStore)
+	return NewModelIntegrityService(store)
+}
+
 // ProvideOpsMetricsCollector creates and starts OpsMetricsCollector.
 func ProvideOpsMetricsCollector(
 	opsRepo OpsRepository,
@@ -926,6 +932,7 @@ var ProviderSet = wire.NewSet(
 	ProvideClaudeTokenProvider,
 	NewAntigravityGatewayService,
 	ProvideRateLimitService,
+	ProvideModelIntegrityService,
 	ProvideAccountUsageService,
 	ProvideAccountTestService,
 	ProvideUpstreamBillingProbeService,

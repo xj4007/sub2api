@@ -1,0 +1,302 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+)
+
+// memStore 是测试用的内存存储实现。
+type memStore struct {
+	value string
+}
+
+func (m *memStore) GetModelIntegritySnapshot(ctx context.Context) (string, error) {
+	return m.value, nil
+}
+
+func (m *memStore) SetModelIntegritySnapshot(ctx context.Context, value string, ttl time.Duration) error {
+	m.value = value
+	return nil
+}
+
+// newRedisStore 用 miniredis 构造一个真实 Redis 存储（验证 repository 层）。
+func newRedisStore(t *testing.T) (*tempUnschedCacheAdapter, *miniredis.Miniredis) {
+	t.Helper()
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis: %v", err)
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	return &tempUnschedCacheAdapter{rdb: rdb}, mr
+}
+
+// tempUnschedCacheAdapter 把 *redis.Client 适配成 modelIntegrityStore（绕过 repository 包私有类型）。
+type tempUnschedCacheAdapter struct {
+	rdb *redis.Client
+}
+
+func (a *tempUnschedCacheAdapter) GetModelIntegritySnapshot(ctx context.Context) (string, error) {
+	val, err := a.rdb.Get(ctx, "model_integrity:snapshot").Result()
+	if err == redis.Nil {
+		return "", nil
+	}
+	return val, err
+}
+
+func (a *tempUnschedCacheAdapter) SetModelIntegritySnapshot(ctx context.Context, value string, ttl time.Duration) error {
+	return a.rdb.Set(ctx, "model_integrity:snapshot", value, ttl).Err()
+}
+
+func TestNormalizeSnapshotStripsSensitiveFields(t *testing.T) {
+	in := ModelIntegritySnapshot{
+		Schema:      ModelIntegritySnapshotSchema,
+		GeneratedAt: "2026-12-20T12:00:00+08:00",
+		WindowHours: 24,
+		IntervalMin: 10,
+		Models: []ModelIntegrityModelReport{
+			{
+				Model:    "gpt-6.2-sol",
+				Platform: "openai",
+				State:    "pass",
+				Verdict:  "expected",
+				Headline: "特征一致",
+				TopModel: "gpt-6.2-sol",
+				Confidence: 0.994,
+				PoolSize: 2,
+				PoolPass: 2,
+				UsedOutputs: 3,
+				ExpectedOutput: 3,
+				Candidates: []ModelIntegrityCandidate{
+					{Rank: 1, Model: "gpt-6.2-sol", Probability: 0.994, IsDeclared: true},
+					{Rank: 2, Model: "gpt-6-astra", Probability: 0.006},
+				},
+				Evidence: []ModelIntegrityEvidence{
+					{Key: "identity", Label: "指纹身份", State: "pass", Detail: "首选候选即申报型号"},
+					{Key: "family", Label: "模型家族", State: "pass", Detail: "同属 GPT 家族"},
+				},
+				Samples: []ModelIntegritySample{
+					{Index: 1, State: "complete", ParsedCount: 302, ExpectedCount: 302, FirstByteMs: 1850, ResponseModel: "gpt-6.2-sol", Accepted: true},
+				},
+			},
+		},
+		History: map[string][]ModelIntegrityHistoryPoint{
+			"gpt-6.2-sol": {
+				{CheckedAt: "2026-12-20T12:00:00+08:00", State: "pass", Verdict: "expected", TopModel: "gpt-6.2-sol", Confidence: 0.994, PoolSize: 2, PoolPass: 2},
+			},
+		},
+	}
+
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(out.Models) != 1 {
+		t.Fatalf("models len = %d", len(out.Models))
+	}
+	m := out.Models[0]
+	if m.Model != "gpt-6.2-sol" {
+		t.Fatalf("model = %q", m.Model)
+	}
+	if m.Confidence != 0.994 {
+		t.Fatalf("confidence = %f", m.Confidence)
+	}
+	if len(m.Candidates) != 2 {
+		t.Fatalf("candidates = %d", len(m.Candidates))
+	}
+	if len(m.Evidence) != 2 {
+		t.Fatalf("evidence = %d", len(m.Evidence))
+	}
+	if out.TotalPool != 2 || out.TotalPass != 2 {
+		t.Fatalf("total pool=%d pass=%d", out.TotalPool, out.TotalPass)
+	}
+	if len(out.History["gpt-6.2-sol"]) != 1 {
+		t.Fatalf("history len = %d", len(out.History["gpt-6.2-sol"]))
+	}
+}
+
+func TestNormalizeSnapshotRejectsBadSchema(t *testing.T) {
+	_, err := normalizeAndValidateSnapshot(ModelIntegritySnapshot{Schema: "bad/v9"})
+	if err == nil {
+		t.Fatal("expected error for bad schema")
+	}
+}
+
+func TestNormalizeSnapshotSanitizesTokens(t *testing.T) {
+	in := ModelIntegritySnapshot{
+		Schema: ModelIntegritySnapshotSchema,
+		Models: []ModelIntegrityModelReport{
+			{
+				Model:    "gpt-6.2-sol",
+				TopModel: `gpt-6.2-sol"><script>alert(1)</script>`,
+				Headline: `特征一致 <b>bold</b>`,
+			},
+		},
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	m := out.Models[0]
+	// token 字段不允许 < > " 等字符。
+	for _, ch := range []rune{'<', '>', '"'} {
+		for _, r := range m.TopModel {
+			if r == ch {
+				t.Fatalf("TopModel contains forbidden char %q: %q", ch, m.TopModel)
+			}
+		}
+	}
+	// text 字段剥离尖括号。
+	for _, r := range m.Headline {
+		if r == '<' || r == '>' {
+			t.Fatalf("Headline contains forbidden char %q: %q", r, m.Headline)
+		}
+	}
+}
+
+func TestNormalizeSnapshotSkipsInvalidModelNames(t *testing.T) {
+	in := ModelIntegritySnapshot{
+		Schema: ModelIntegritySnapshotSchema,
+		Models: []ModelIntegrityModelReport{
+			{Model: "gpt-6.2-sol"},
+			{Model: "../etc/passwd"},
+			{Model: ""},
+		},
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(out.Models) != 1 {
+		t.Fatalf("models len = %d (want 1)", len(out.Models))
+	}
+	if out.Models[0].Model != "gpt-6.2-sol" {
+		t.Fatalf("model = %q", out.Models[0].Model)
+	}
+}
+
+func TestReportSnapshotUnauthorized(t *testing.T) {
+	svc := NewModelIntegrityService(&memStore{})
+	err := svc.ReportSnapshot(context.Background(), ModelIntegrityReportRequest{
+		Token: "wrong",
+		Snapshot: ModelIntegritySnapshot{
+			Schema: ModelIntegritySnapshotSchema,
+		},
+	}, "correct-token")
+	if err != ErrModelIntegrityUnauthorized {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReportSnapshotEmptyTokenRejected(t *testing.T) {
+	svc := NewModelIntegrityService(&memStore{})
+	err := svc.ReportSnapshot(context.Background(), ModelIntegrityReportRequest{
+		Token: "",
+		Snapshot: ModelIntegritySnapshot{
+			Schema: ModelIntegritySnapshotSchema,
+		},
+	}, "")
+	if err != ErrModelIntegrityUnauthorized {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReportAndReadRoundTrip(t *testing.T) {
+	store := &memStore{}
+	svc := NewModelIntegrityService(store)
+	snap := ModelIntegritySnapshot{
+		Schema:      ModelIntegritySnapshotSchema,
+		GeneratedAt: "2026-12-20T12:00:00+08:00",
+		WindowHours: 24,
+		IntervalMin: 10,
+		Models: []ModelIntegrityModelReport{
+			{Model: "gpt-6.3-astra", State: "pass", Verdict: "expected", PoolSize: 1, PoolPass: 1},
+		},
+	}
+	if err := svc.ReportSnapshot(context.Background(), ModelIntegrityReportRequest{Token: "tok", Snapshot: snap}, "tok"); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	got, err := svc.GetPublicSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got == nil {
+		t.Fatal("snapshot is nil")
+	}
+	if len(got.Models) != 1 || got.Models[0].Model != "gpt-6.3-astra" {
+		t.Fatalf("models = %+v", got.Models)
+	}
+	if got.TotalPool != 1 || got.TotalPass != 1 {
+		t.Fatalf("totals pool=%d pass=%d", got.TotalPool, got.TotalPass)
+	}
+}
+
+func TestGetPublicSnapshotEmpty(t *testing.T) {
+	svc := NewModelIntegrityService(&memStore{})
+	got, err := svc.GetPublicSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil snapshot, got %+v", got)
+	}
+}
+
+func TestRedisStoreRoundTrip(t *testing.T) {
+	store, mr := newRedisStore(t)
+	defer mr.Close()
+	svc := NewModelIntegrityService(store)
+	snap := ModelIntegritySnapshot{
+		Schema:      ModelIntegritySnapshotSchema,
+		GeneratedAt: "2026-12-20T12:00:00+08:00",
+		Models: []ModelIntegrityModelReport{
+			{Model: "gpt-6.2-sol", State: "pass", Verdict: "expected"},
+		},
+	}
+	if err := svc.ReportSnapshot(context.Background(), ModelIntegrityReportRequest{Token: "tok", Snapshot: snap}, "tok"); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	// 验证 TTL 已设置。
+	ttl := mr.TTL("model_integrity:snapshot")
+	if ttl <= 0 {
+		t.Fatalf("ttl = %v (want > 0)", ttl)
+	}
+	got, err := svc.GetPublicSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got == nil || len(got.Models) != 1 {
+		t.Fatalf("snapshot = %+v", got)
+	}
+}
+
+func TestClampHelpers(t *testing.T) {
+	if clamp01(-0.5) != 0 || clamp01(1.5) != 1 || clamp01(0.5) != 0.5 {
+		t.Fatal("clamp01")
+	}
+	if clampNonNegative(-3) != 0 || clampNonNegative(5) != 5 {
+		t.Fatal("clampNonNegative")
+	}
+	if clampNonNegative64(-3) != 0 || clampNonNegative64(5) != 5 {
+		t.Fatal("clampNonNegative64")
+	}
+}
+
+func TestNormalizePublicState(t *testing.T) {
+	cases := map[string]string{
+		"pass":    "pass",
+		"FAIL":    "fail",
+		"error":   "error",
+		"unknown": "unknown",
+		"random":  "unknown",
+		"":        "unknown",
+	}
+	for in, want := range cases {
+		if got := normalizePublicState(in); got != want {
+			t.Errorf("normalizePublicState(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

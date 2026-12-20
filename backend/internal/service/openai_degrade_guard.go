@@ -256,3 +256,10 @@ func (s *RateLimitService) handleOpenAIDegradeGuardReport(ctx context.Context, c
 		return OpenAIDegradeGuardResult{}, fmt.Errorf("unknown openai degrade guard verdict: %s", req.Verdict)
 	}
 }
+
+// OpenAIDegradeGuardAPIToken returns the current internal api_token for the
+// degrade-guard internal channel. It is shared with the model-integrity
+// internal report endpoint so both use the same token and transport.
+func (s *RateLimitService) OpenAIDegradeGuardAPIToken(ctx context.Context) string {
+	return s.openAIDegradeGuardSettings(ctx).APIToken
+}

@@ -1,0 +1,130 @@
+# 模型指纹智商检测公开页（model integrity）
+
+2026-12-20 新增。在 sub2api 的 `系统设置 → 自定义菜单页面` 中配置一个菜单项，
+即可让用户在站内看到模型指纹检测的实时结果，类似 Uptime Kuma 的时间线 +
+鉴定报告展开。
+
+## 1. 用户视角
+
+- 菜单名称：`模型指纹智商检测`
+- 页面 URL：`/model-integrity`（同源相对路径，直连和 HTTPS 都能用）
+- 可见角色：`user`（所有登录用户可见）
+
+页面内容：
+- **汇总栏**：本次抽检账号池 N 个 · M 个符合 · K 个不符（不符时显示"不符账号已自动暂停调度"）
+- **型号卡片**：每个被监测的 OpenAI 型号一张卡片，显示：
+  - 判定标签（特征一致/特征不符/证据不足/检测失败）
+  - 申报型号 → 识别首选、置信度、有效样本数
+  - 账号池聚合（N 个 · M 符合 · K 不符）
+  - **近 24h 时间线**（绿色=符合，红色=不符，灰色=证据不足，黄色=检测失败），悬停显示每次结果摘要
+  - **展开鉴定报告**：候选排名 Top5、分维度证据（指纹身份/模型家族/回显型号）、采样明细、响应特征
+- **页脚**：检测库版本、免责声明
+
+页面每 60 秒自动刷新，亮色/暗色主题自动跟随主站。
+
+## 2. 架构
+
+```
+check.py (DSH 定时任务, 每 5 分钟)
+  │
+  ├─ 检测 + 停调（已有逻辑，不变）
+  │
+  └─ 生成脱敏公开快照 → POST /api/v1/internal/model-integrity (token 认证)
+       │                    ↑ 复用 degrade guard 的 api_token + app host localhost curl
+       ▼
+  ModelIntegrityService
+    │  白名单重建（二次脱敏） + 写 Redis (model_integrity:snapshot, TTL 8天)
+    ▼
+  公开接口（无需登录）
+    GET /api/v1/public/model-integrity  → JSON 快照
+    GET /model-integrity                → HTML 页面（同源 iframe 嵌入）
+```
+
+### 隐私边界
+
+公开快照中**绝不出现**：
+- 账号 ID、账号名称、base_url、分组 ID、API key、上游 IP
+- 检测提示词、原始回复正文
+- 任何可用于反推账号身份的字段
+
+服务端在接收上报时做**白名单重建**（不是黑名单过滤），即使脚本被篡改也无法把敏感字段带进公开接口。读取时再做一次白名单重建，防止历史脏数据泄露。
+
+### 与 degrade guard 的关系
+
+- 完全解耦：guard 负责"自动停调"，本功能负责"公开展示"
+- 复用同一个 `api_token` 和同一个内部通道（app host localhost curl）
+- 上报失败**不影响**检测与停调流程（best-effort）
+
+## 3. 配置方法
+
+在 `系统设置 → 自定义菜单页面` 中添加：
+
+| 字段 | 值 |
+|------|-----|
+| 菜单名称 | 模型指纹智商检测 |
+| 可见角色 | user |
+| 页面 URL | `/model-integrity` |
+| 隐藏打开按钮 | 建议开启（同源页面不需要"新标签页打开"） |
+
+保存后，用户侧边栏会出现"模型指纹智商检测"菜单项，点击即可查看。
+
+## 4. 新增/修改的文件
+
+### 后端（Go）
+
+| 文件 | 说明 |
+|------|------|
+| `backend/internal/service/model_integrity_service.go` | 快照类型、白名单校验、Redis 读写 |
+| `backend/internal/service/model_integrity_service_test.go` | 单元测试（12 个用例） |
+| `backend/internal/repository/temp_unsched_cache_model_integrity.go` | Redis 存储实现 |
+| `backend/internal/handler/model_integrity_handler.go` | HTTP handler（公开页 + 公开 JSON + 内部上报） |
+| `backend/internal/server/routes/model_integrity.go` | 路由注册 |
+| `backend/internal/server/embed_model_integrity.go` | `go:embed` 嵌入 HTML |
+| `backend/internal/server/static/model-integrity.html` | 公开页面（单文件，内联 CSS+JS） |
+| `backend/internal/server/router.go` | 注册路由 + 注入 tokenGetter/pageHTML |
+| `backend/internal/handler/handler.go` | Handlers struct 加 `ModelIntegrity` 字段 |
+| `backend/internal/handler/wire.go` | 加 `ProvideModelIntegrityHandler` provider |
+| `backend/cmd/server/wire_gen.go` | 手动更新（Wire 生成） |
+| `backend/internal/service/wire.go` | 加 `ProvideModelIntegrityService` provider |
+| `backend/internal/service/openai_degrade_guard.go` | 加 `OpenAIDegradeGuardAPIToken()` 导出方法 |
+| `backend/internal/handler/admin/account_handler.go` | 加 `OpenAIDegradeGuardAPIToken()` 导出方法 |
+| `backend/internal/handler/admin/setting_handler_update.go` | 自定义菜单 URL 校验支持相对路径 |
+| `backend/internal/web/embed_on.go` | `shouldBypassEmbeddedFrontend` 加 `/model-integrity` 豁免 |
+
+### 前端（Vue/TS）
+
+| 文件 | 说明 |
+|------|------|
+| `frontend/src/utils/embedded-url.ts` | `buildEmbeddedUrl` 对相对路径不拼接 token |
+| `frontend/src/views/user/CustomPageView.vue` | `isValidUrl` 接受相对路径 |
+
+### 本地脚本（Python）
+
+| 文件 | 说明 |
+|------|------|
+| `/opt/sub2api-degrade-check/check.py` | 新增 `build_public_snapshot()` + `report_public_snapshot()` |
+
+## 5. 数据存储
+
+- **Redis key**：`model_integrity:snapshot`（String，JSON）
+- **TTL**：8 天（每次上报刷新）
+- **历史点**：内嵌在快照的 `history` 字段中，按型号分组，最多 96 个点（24h × 每 15 分钟）
+- **本地历史文件**：`/opt/sub2api-degrade-check/reports/public-history.json`（脚本侧持久化，重启不丢）
+- **无数据库表、无 migration**
+
+## 6. 后续扩展
+
+快照 schema 预留了 `extra_tests` 数组，后续添加鹈鹕图、糖果题等检测项时：
+1. 在 `check.py` 中新增检测逻辑
+2. 在快照的 `extra_tests` 中追加结果项
+3. 页面会自动渲染（已有 `renderExtraTests` 函数）
+
+不需要修改后端代码或数据库结构。
+
+## 7. 安全考虑
+
+- 公开 JSON 接口无需登录，但数据已双重脱敏（脚本 + 服务端白名单重建）
+- 公开 HTML 页面设置了 `X-Frame-Options: SAMEORIGIN` + `frame-ancestors 'self'`，只能被同源 iframe 嵌入
+- 内部上报接口使用与 degrade guard 相同的 `api_token` 校验
+- 页面 CSP 限制了脚本来源为 `'self' 'unsafe-inline'`（内联 JS），无外部依赖
+- 自定义菜单的相对路径 URL 不会拼接用户 token 到查询参数中

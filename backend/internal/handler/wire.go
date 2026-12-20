@@ -205,6 +205,7 @@ func ProvideHandlers(
 	modelPlazaHandler *ModelPlazaHandler,
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
+	modelIntegrityHandler *ModelIntegrityHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -232,7 +233,14 @@ func ProvideHandlers(
 		ModelPlaza:       modelPlazaHandler,
 		AsyncImage:       asyncImageHandler,
 		BatchImage:       batchImageHandler,
+		ModelIntegrity:   modelIntegrityHandler,
 	}
+}
+
+// ProvideModelIntegrityHandler creates the ModelIntegrityHandler.
+// tokenGetter and pageHTML are injected later at the router layer.
+func ProvideModelIntegrityHandler(svc *service.ModelIntegrityService) *ModelIntegrityHandler {
+	return NewModelIntegrityHandler(svc, nil, nil)
 }
 
 // ProviderSet is the Wire provider set for all handlers
@@ -259,6 +267,7 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
+	ProvideModelIntegrityHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,

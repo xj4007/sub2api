@@ -84,6 +84,15 @@ func (h *AccountHandler) SetOpenCodeGoUsageService(usage *service.OpenCodeGoUsag
 	h.opencodeGoUsage = usage
 }
 
+// OpenAIDegradeGuardAPIToken returns the degrade-guard internal api_token.
+// Used by the model-integrity handler to share the same internal channel.
+func (h *AccountHandler) OpenAIDegradeGuardAPIToken(c *gin.Context) string {
+	if h == nil || h.rateLimitService == nil {
+		return ""
+	}
+	return h.rateLimitService.OpenAIDegradeGuardAPIToken(c.Request.Context())
+}
+
 // NewAccountHandler creates a new admin account handler
 func NewAccountHandler(
 	adminService service.AdminService,
