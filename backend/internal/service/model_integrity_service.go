@@ -90,13 +90,21 @@ type ModelIntegrityEvidence struct {
 	Detail string `json:"detail"` // 一句话结论（公开文案）
 }
 
-// ModelIntegrityExtraTest 是扩展测试项（预留，后续鹈鹕图/糖果题用）。
+// ModelIntegrityExtraTest 是扩展测试项（糖果题 / 鹈鹕图）。
+// 这些项目仅向用户展示，不进入 degrade guard、不影响账号调度。
 type ModelIntegrityExtraTest struct {
-	Key     string `json:"key"`              // pelican | candy | ...
-	Label   string `json:"label"`            // 鹈鹕图 / 糖果题
-	State   string `json:"state"`            // pass | fail | unknown | error
-	Summary string `json:"summary"`          // 一句话结果
-	Detail  string `json:"detail,omitempty"` // 补充说明（不含敏感信息）
+	Key            string `json:"key"`                       // candy | pelican
+	Label          string `json:"label"`                     // 糖果题 / 鹈鹕图（SVG 动画）
+	State          string `json:"state"`                     // pass | fail | info | error
+	Summary        string `json:"summary"`                   // 一句话结果
+	Detail         string `json:"detail,omitempty"`          // 补充说明（不含敏感信息）
+	Answer         string `json:"answer,omitempty"`          // 糖果题识别到的答案
+	ExpectedAnswer string `json:"expected_answer,omitempty"` // 糖果题期望答案 21
+	Output         string `json:"output,omitempty"`          // 糖果题末尾短摘要；不保存完整推理
+	SVG            string `json:"svg,omitempty"`             // 鹈鹕图最近一次 SVG（严格校验）
+	FinishedAt     string `json:"finished_at,omitempty"`
+	DurationMs     int64  `json:"duration_ms,omitempty"`
+	OutputTokens   int    `json:"output_tokens,omitempty"`
 }
 
 // ModelIntegrityModelReport 是单个型号的公开鉴定报告。
@@ -150,9 +158,9 @@ type ModelIntegrityHistoryPoint struct {
 type ModelIntegritySnapshot struct {
 	Schema          string                                  `json:"schema"`
 	GeneratedAt     string                                  `json:"generated_at"`
-	WindowHours     int                                     `json:"window_hours"`      // 时间线窗口（默认 24）
+	WindowHours     int                                     `json:"window_hours"`      // 时间线窗口（默认 12）
 	IntervalMin     int                                     `json:"interval_min"`      // 有实时流量时的检测间隔分钟（默认 10）
-	IdleIntervalMin int                                     `json:"idle_interval_min"` // 无实时流量时的定时抽检间隔分钟（默认 30）
+	IdleIntervalMin int                                     `json:"idle_interval_min"` // 无实时流量时的定时抽检间隔分钟（默认 60）
 	TotalPool       int                                     `json:"total_pool"`        // 本次抽检账号池总数
 	TotalPass       int                                     `json:"total_pass"`        // 符合总数
 	TotalFail       int                                     `json:"total_fail"`        // 不符总数
@@ -213,13 +221,13 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 		out.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	if out.WindowHours <= 0 || out.WindowHours > 168 {
-		out.WindowHours = 24
+		out.WindowHours = 12
 	}
 	if out.IntervalMin <= 0 || out.IntervalMin > 1440 {
 		out.IntervalMin = 10
 	}
 	if out.IdleIntervalMin <= 0 || out.IdleIntervalMin > 1440 {
-		out.IdleIntervalMin = 30
+		out.IdleIntervalMin = 60
 	}
 	if len(in.Models) > 64 {
 		return ModelIntegritySnapshot{}, errors.New("too many models in snapshot")
@@ -314,21 +322,28 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 				Accepted:      s.Accepted,
 			})
 		}
-		// 扩展测试项：预留，同样清洗。
+		// 扩展测试项：糖果题与鹈鹕图，仅展示，不参与停调。
 		for i, t := range m.ExtraTests {
 			if i >= 8 {
 				break
 			}
 			key := sanitizePublicToken(t.Key, 32)
-			if key == "" {
+			if key != "candy" && key != "pelican" {
 				continue
 			}
 			nm.ExtraTests = append(nm.ExtraTests, ModelIntegrityExtraTest{
-				Key:     key,
-				Label:   sanitizePublicText(t.Label, 64),
-				State:   normalizePublicState(t.State),
-				Summary: sanitizePublicText(t.Summary, 256),
-				Detail:  sanitizePublicText(t.Detail, 512),
+				Key:            key,
+				Label:          sanitizePublicText(t.Label, 64),
+				State:          normalizeExtraTestState(t.State),
+				Summary:        sanitizePublicText(t.Summary, 256),
+				Detail:         sanitizePublicText(t.Detail, 512),
+				Answer:         sanitizePublicToken(t.Answer, 32),
+				ExpectedAnswer: sanitizePublicToken(t.ExpectedAnswer, 32),
+				Output:         sanitizePublicText(t.Output, 1200),
+				SVG:            validatePublicSVG(t.SVG),
+				FinishedAt:     sanitizePublicToken(t.FinishedAt, 64),
+				DurationMs:     clampNonNegative64(t.DurationMs),
+				OutputTokens:   clampNonNegative(t.OutputTokens),
 			})
 		}
 		out.Models = append(out.Models, nm)
@@ -340,7 +355,7 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 		out.TotalError += nm.PoolError
 	}
 
-	// 历史：只保留白名单型号、每个型号最多 200 个点（24h × 每小时约 8 次）。
+	// 历史：只保留白名单型号、每个型号最多 200 个点（12h × 每小时约 8 次）。
 	for model, points := range in.History {
 		if !modelIntegrityModelPattern.MatchString(model) {
 			continue
@@ -502,6 +517,21 @@ func normalizeEvidenceState(s string) string {
 		return "fail"
 	default:
 		return "info"
+	}
+}
+
+func normalizeExtraTestState(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "pass":
+		return "pass"
+	case "fail":
+		return "fail"
+	case "info":
+		return "info"
+	case "error":
+		return "error"
+	default:
+		return "unknown"
 	}
 }
 

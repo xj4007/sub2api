@@ -313,13 +313,13 @@ func TestNormalizeSnapshotKeepsPoolBreakdownAndIdleInterval(t *testing.T) {
 		t.Fatalf("history len = %d, want 200", len(out.History["gpt-6.3-astra"]))
 	}
 
-	// 非法 idle 间隔回落到 30。
+	// 非法 idle 间隔回落到 60。
 	in.IdleIntervalMin = 0
 	out, err = normalizeAndValidateSnapshot(in)
 	if err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if out.IdleIntervalMin != 30 {
+	if out.IdleIntervalMin != 60 {
 		t.Fatalf("idle interval fallback = %d", out.IdleIntervalMin)
 	}
 }
@@ -349,5 +349,58 @@ func TestNormalizePublicState(t *testing.T) {
 		if got := normalizePublicState(in); got != want {
 			t.Errorf("normalizePublicState(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestNormalizeSnapshotExtraTestsAndSVG(t *testing.T) {
+	safeSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#0aa"><animate attributeName="r" values="30;45;30" dur="2s" repeatCount="indefinite"/></circle></svg>`
+	in := ModelIntegritySnapshot{
+		Schema: ModelIntegritySnapshotSchema,
+		Models: []ModelIntegrityModelReport{{
+			Model: "gpt-6.3-astra",
+			ExtraTests: []ModelIntegrityExtraTest{
+				{Key: "candy", Label: "糖果题", State: "pass", Summary: "回答 21，符合预期", Answer: "21", ExpectedAnswer: "21", Output: "最终答案：21", FinishedAt: "2026-12-20T18:00:00+08:00"},
+				{Key: "pelican", Label: "鹈鹕图", State: "info", Summary: "已生成", SVG: safeSVG},
+			},
+		}},
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	extras := out.Models[0].ExtraTests
+	if len(extras) != 2 {
+		t.Fatalf("extras = %d", len(extras))
+	}
+	if extras[0].Answer != "21" || extras[0].ExpectedAnswer != "21" || extras[0].State != "pass" {
+		t.Fatalf("candy = %+v", extras[0])
+	}
+	if extras[1].State != "info" || extras[1].SVG != safeSVG {
+		t.Fatalf("pelican state=%s svgLen=%d", extras[1].State, len(extras[1].SVG))
+	}
+}
+
+func TestValidatePublicSVGRejectsUnsafeMarkup(t *testing.T) {
+	bad := []string{
+		`<svg><script>alert(1)</script></svg>`,
+		`<svg onload="alert(1)"><rect width="10" height="10"/></svg>`,
+		`<svg><foreignObject><body xmlns="http://www.w3.org/1999/xhtml">x</body></foreignObject></svg>`,
+		`<svg><image href="https://example.com/x.png"/></svg>`,
+		`<svg><style>@import url(https://example.com/x.css);</style></svg>`,
+		`<svg><rect fill="url(https://example.com/x)"/></svg>`,
+		`<svg><rect width="10" height="10"/></svg><svg/>`,
+		`not svg`,
+	}
+	for _, input := range bad {
+		if got := validatePublicSVG(input); got != "" {
+			t.Errorf("unsafe SVG accepted: %q", input)
+		}
+	}
+}
+
+func TestValidatePublicSVGAllowsAnimationAndLocalReferences(t *testing.T) {
+	input := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"><animate attributeName="opacity" values="0;1;0" dur="2s" repeatCount="indefinite"/></rect><style>.x { fill: #fff; }</style></svg>`
+	if got := validatePublicSVG(input); got != input {
+		t.Fatalf("safe SVG rejected: %q", got)
 	}
 }

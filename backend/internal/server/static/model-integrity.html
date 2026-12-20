@@ -392,23 +392,71 @@ body {
 }
 .refresh-bar .refresh-btn:hover { background: var(--card); color: var(--text); }
 
-/* Extra tests placeholder */
-.extra-tests { margin-top: 16px; }
-.extra-test-item {
-  padding: 12px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  margin-bottom: 8px;
-  background: var(--bg);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
+/* Extra tests: candy answer + pelican SVG, display only */
+.extra-tests {
+  padding: 16px 20px 18px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
 }
-.extra-test-item .et-state { font-weight: 600; }
-.extra-test-item .et-state.pass { color: var(--green); }
-.extra-test-item .et-state.fail { color: var(--red); }
-.extra-test-item .et-state.unknown { color: var(--gray); }
+.extra-tests-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.extra-tests-title strong { font-size: 14px; }
+.extra-tests-title span { font-size: 11px; color: var(--text-muted); }
+.extra-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.extra-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.extra-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.extra-card-icon { font-size: 18px; }
+.extra-card-title { font-size: 13px; font-weight: 700; }
+.extra-card-badge { margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 12px; }
+.extra-card-badge.pass { color: var(--green); background: var(--green-bg); }
+.extra-card-badge.fail { color: var(--red); background: var(--red-bg); }
+.extra-card-badge.info { color: var(--accent); background: var(--accent-bg); }
+.extra-card-badge.error { color: var(--yellow); background: var(--yellow-bg); }
+.extra-card-badge.unknown { color: var(--gray); background: var(--gray-bg); }
+.extra-card-summary { font-size: 13px; color: var(--text); margin-bottom: 8px; line-height: 1.55; }
+.extra-card-meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); margin-top: 8px; }
+.candy-answer { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 10px; }
+.candy-answer strong { font-size: 30px; line-height: 1; font-family: "SF Mono", "Fira Code", monospace; }
+.candy-answer strong.pass { color: var(--green); }
+.candy-answer strong.fail { color: var(--red); }
+.candy-answer span { color: var(--text-secondary); font-size: 12px; }
+.extra-details { margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.extra-details summary { cursor: pointer; color: var(--accent); user-select: none; }
+.extra-details pre { white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; background: var(--bg); border-radius: 6px; padding: 8px; font-size: 11px; line-height: 1.55; }
+.pelican-preview {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+  cursor: zoom-in;
+}
+.pelican-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pelican-preview .zoom-label {
+  position: absolute; right: 8px; bottom: 8px; padding: 3px 8px; border-radius: 6px;
+  color: #fff; background: rgba(15,23,42,.72); font-size: 11px;
+}
+.pelican-error { display: grid; place-items: center; min-height: 130px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-muted); font-size: 12px; }
+.svg-modal {
+  display: none; position: fixed; inset: 0; z-index: 2000; background: rgba(2,6,23,.82);
+  align-items: center; justify-content: center; padding: 24px;
+}
+.svg-modal.open { display: flex; }
+.svg-modal-inner { width: min(1100px, 96vw); max-height: 92vh; display: flex; flex-direction: column; gap: 10px; }
+.svg-modal-toolbar { display: flex; align-items: center; justify-content: space-between; color: #fff; font-size: 13px; }
+.svg-modal-toolbar .actions { display: flex; gap: 8px; }
+.svg-modal-toolbar a, .svg-modal-toolbar button { color: #fff; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2); border-radius: 6px; padding: 5px 10px; cursor: pointer; text-decoration: none; }
+.svg-modal-image { width: 100%; max-height: 80vh; object-fit: contain; background: #fff; border-radius: 10px; }
+@media (max-width: 680px) { .extra-grid { grid-template-columns: 1fr; } .svg-modal { padding: 10px; } }
 
 /* Scrollbar */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -431,7 +479,7 @@ body {
     <span class="notice-icon">🛡️</span>
     <div>
       <strong>检测对象：用户实际请求过的账号。</strong>
-      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；一段时间内没有请求时，系统每 <span id="idleInterval">30</span> 分钟对近期使用过的账号做一次定时抽检。
+      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，<strong>仅展示结果，不暂停账号</strong>。
     </div>
   </div>
 
@@ -484,6 +532,15 @@ body {
 </div>
 
 <div class="tooltip" id="tooltip"></div>
+<div class="svg-modal" id="svgModal" onclick="closeSVGModal(event)">
+  <div class="svg-modal-inner" onclick="event.stopPropagation()">
+    <div class="svg-modal-toolbar">
+      <span id="svgModalTitle">鹈鹕图 · SVG 动画</span>
+      <div class="actions"><a id="svgDownload" href="#" download="pelican.svg">下载 SVG</a><button type="button" onclick="closeSVGModal()">关闭</button></div>
+    </div>
+    <img class="svg-modal-image" id="svgModalImage" alt="鹈鹕骑自行车 SVG 动画大图">
+  </div>
+</div>
 
 <script>
 (function() {
@@ -686,24 +743,81 @@ body {
     return html;
   }
 
-  function renderExtraTests(tests) {
-    if (!tests || tests.length === 0) return '';
-    let html = '<div class="extra-tests"><div class="section-title" style="font-size:14px;font-weight:600;margin-bottom:10px">其他检测项</div>';
-    tests.forEach(t => {
-      const stateCls = t.state === 'pass' ? 'pass' : t.state === 'fail' ? 'fail' : 'unknown';
-      const stateTxt = t.state === 'pass' ? '✓ 通过' : t.state === 'fail' ? '✗ 未通过' : '— 未知';
-      html += `<div class="extra-test-item">
-        <span class="et-state ${stateCls}">${stateTxt}</span>
-        <span style="font-weight:600">${escHtml(t.label)}</span>
-        <span style="color:var(--text-secondary)">${escHtml(t.summary)}</span>
-      </div>`;
-      if (t.detail) {
-        html += `<div style="font-size:12px;color:var(--text-muted);padding:0 14px 8px">${escHtml(t.detail)}</div>`;
-      }
-    });
-    html += '</div>';
-    return html;
+  const CANDY_QUESTION = '黑色袋子里有苹果味 / 桃子味 / 西瓜味三种糖，每种有圆形和五角星形。数量：圆形 7 / 9 / 8，五角星形 7 / 6 / 4。最少取出多少个，才能保证同时拥有不同形状的苹果味和桃子味？（圆形苹果 + 五角星桃子，或圆形桃子 + 五角星苹果均可）';
+  const PELICAN_QUESTION = '不使用任何 skill、插件，不用进行测试，创建一个 SVG，内容是绘制一个鹈鹕骑自行车的 2D 动画。';
+
+  function extraStateLabel(test) {
+    if (test.state === 'pass') return '✓ 通过';
+    if (test.state === 'fail') return '✗ 不通过';
+    if (test.state === 'info') return '● 已生成';
+    if (test.state === 'error') return '⚠ 检测失败';
+    return '— 未检测';
   }
+
+  function renderExtraTests(tests, model) {
+    if (!tests || tests.length === 0) return '';
+    const cards = tests.map(t => {
+      const state = ['pass','fail','info','error'].includes(t.state) ? t.state : 'unknown';
+      let body = '';
+      if (t.key === 'candy') {
+        body = `<div class="candy-answer"><strong class="${state}">${escHtml(t.answer || '—')}</strong><span>预期答案 ${escHtml(t.expected_answer || '21')}</span></div>`;
+      } else if (t.key === 'pelican') {
+        body = t.svg
+          ? `<button type="button" class="pelican-preview" onclick="openSVGModal('${escHtml(model)}','pelican')" aria-label="放大鹈鹕图"><img data-svg-model="${escHtml(model)}" data-svg-key="pelican" alt="鹈鹕骑自行车 SVG 动画预览"><span class="zoom-label">点击放大</span></button>`
+          : '<div class="pelican-error">本次没有可展示的完整 SVG</div>';
+      }
+      const output = t.output ? `<div style="margin-top:8px">回答摘要</div><pre>${escHtml(t.output)}</pre>` : '';
+      return `<article class="extra-card">
+        <div class="extra-card-head"><span class="extra-card-icon">${t.key === 'candy' ? '🍬' : '🦢'}</span><span class="extra-card-title">${escHtml(t.label || (t.key === 'candy' ? '糖果题' : '鹈鹕图'))}</span><span class="extra-card-badge ${state}">${extraStateLabel(t)}</span></div>
+        ${body}
+        <div class="extra-card-summary">${escHtml(t.summary || '')}</div>
+        <div class="extra-card-meta"><span>${formatTimeFull(t.finished_at)}</span>${t.duration_ms ? `<span>${formatMs(t.duration_ms)}</span>` : ''}${t.output_tokens ? `<span>输出 ${t.output_tokens} tokens</span>` : ''}<span>仅展示 · 不停调</span></div>
+        <details class="extra-details"><summary>题目与说明</summary><pre>${escHtml(t.key === 'candy' ? CANDY_QUESTION : PELICAN_QUESTION)}</pre>${output}${t.detail ? `<pre>${escHtml(t.detail)}</pre>` : ''}</details>
+      </article>`;
+    }).join('');
+    return `<section class="extra-tests"><div class="extra-tests-title"><strong>扩展测试</strong><span>每小时每个型号抽测 1 个近期活跃账号 · 仅展示结果，不参与自动停调</span></div><div class="extra-grid">${cards}</div></section>`;
+  }
+
+  function findExtraTest(model, key) {
+    if (!snapshot) return null;
+    const report = snapshot.models.find(item => item.model === model);
+    return report && (report.extra_tests || []).find(item => item.key === key) || null;
+  }
+
+  function svgDataURL(svg) {
+    // SVG 在 <img> 中渲染：不执行脚本，也不把上游标记注入页面 DOM。
+    const bytes = new TextEncoder().encode(svg);
+    let binary = '';
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    return 'data:image/svg+xml;base64,' + btoa(binary);
+  }
+
+  function hydrateExtraImages(container) {
+    container.querySelectorAll('img[data-svg-model]').forEach(img => {
+      const test = findExtraTest(img.dataset.svgModel, img.dataset.svgKey);
+      if (test && test.svg) img.src = svgDataURL(test.svg);
+    });
+  }
+
+  window.openSVGModal = function(model, key) {
+    const test = findExtraTest(model, key);
+    if (!test || !test.svg) return;
+    const url = svgDataURL(test.svg);
+    document.getElementById('svgModalImage').src = url;
+    document.getElementById('svgDownload').href = url;
+    document.getElementById('svgDownload').download = model + '-pelican.svg';
+    document.getElementById('svgModalTitle').textContent = model + ' · 鹈鹕图（用户自行判断）';
+    document.getElementById('svgModal').classList.add('open');
+  };
+
+  window.closeSVGModal = function() {
+    document.getElementById('svgModal').classList.remove('open');
+  };
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') window.closeSVGModal();
+  });
 
   function originText(origin) {
     if (origin === 'active') return '实时流量触发';
@@ -724,9 +838,10 @@ body {
             <span class="model-name">${escHtml(m.model)}</span>
             <span class="platform-tag">${escHtml(m.platform || 'openai')}</span>
           </div>
-          <span class="verdict-badge none"><span class="badge-dot"></span>暂无检测记录</span>
+          <span class="verdict-badge none"><span class="badge-dot"></span>暂无指纹检测记录</span>
         </div>
-        <div class="card-sub"><span class="item">近 ${windowHours} 小时没有该型号的检测记录</span></div>
+        <div class="card-sub"><span class="item">近 ${windowHours} 小时没有该型号的指纹检测记录</span></div>
+        ${renderExtraTests(m.extra_tests, m.model)}
       </div>`;
     }
 
@@ -745,7 +860,6 @@ body {
             <span>完成中位 ${formatMs(m.median_duration_ms)}</span>
           </div>
         </div>` : ''}
-        ${renderExtraTests(m.extra_tests)}
       </div>`;
     }
 
@@ -778,6 +892,7 @@ body {
         <span style="margin-left:auto">完成于 ${formatTime(m.finished_at)}</span>
       </div>
       ${renderTimeline(m.model, history, windowHours)}
+      ${renderExtraTests(m.extra_tests, m.model)}
       <div class="report-toggle ${isOpen ? 'open' : ''}" onclick="toggleReport('${escHtml(m.model)}')">
         <span>${isOpen ? '收起' : '展开'}鉴定报告</span>
         <span class="arrow">▼</span>
@@ -802,12 +917,13 @@ body {
     }
 
     emptyState.style.display = 'none';
-    const windowHours = snapshot.window_hours || 24;
+    const windowHours = snapshot.window_hours || 12;
     let html = '';
     snapshot.models.forEach(m => {
       html += renderModelCard(m, snapshot.history || {}, windowHours);
     });
     container.innerHTML = html;
+    hydrateExtraImages(container);
 
     // Attach tooltip events
     container.querySelectorAll('.tick').forEach(tick => {
@@ -876,9 +992,9 @@ body {
         } else {
           snapshot = json.data;
           document.getElementById('lastUpdate').textContent = '最近更新 ' + formatTimeFull(snapshot.generated_at);
-          document.getElementById('intervalInfo').textContent = '有请求时每 ' + (snapshot.interval_min || 10)
-            + ' 分钟检测 · 无请求时每 ' + (snapshot.idle_interval_min || 30) + ' 分钟定时检测';
-          document.getElementById('idleInterval').textContent = snapshot.idle_interval_min || 30;
+          document.getElementById('intervalInfo').textContent = '指纹每 ' + (snapshot.interval_min || 10)
+            + ' 分钟检测 · 无请求时每 ' + (snapshot.idle_interval_min || 60) + ' 分钟抽检 · 扩展测试每小时';
+          document.getElementById('idleInterval').textContent = snapshot.idle_interval_min || 60;
           if (snapshot.fpd_version) {
             document.getElementById('fpdVersion').textContent = '检测库版本: fpd ' + snapshot.fpd_version;
           }
