@@ -68,6 +68,43 @@ body {
 .header .meta { color: var(--text-secondary); font-size: 13px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .header .meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block; }
 .header .meta .dot.loading { background: var(--yellow); animation: pulse 1.5s infinite; }
+
+/* Notice */
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--accent-bg);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+.notice strong { color: var(--text); }
+.notice .notice-icon { font-size: 16px; line-height: 1.5; }
+
+/* Legend */
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+  padding: 0 2px;
+}
+.legend .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.legend .lg { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.legend .lg.pass { background: var(--green); }
+.legend .lg.fail { background: var(--red); }
+.legend .lg.unknown { background: var(--gray); opacity: 0.6; }
+.legend .lg.error { background: var(--yellow); }
+.legend .legend-note { color: var(--text-muted); margin-left: auto; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
 
 /* Summary bar */
@@ -147,6 +184,9 @@ body {
 .verdict-badge.fail .badge-dot { background: var(--red); }
 .verdict-badge.unknown .badge-dot { background: var(--gray); }
 .verdict-badge.error .badge-dot { background: var(--yellow); }
+.verdict-badge.none { background: var(--gray-bg); color: var(--text-muted); border: 1px solid var(--gray-border); }
+.verdict-badge.none .badge-dot { background: var(--gray-border); }
+.model-card.empty .card-sub { color: var(--text-muted); font-size: 13px; }
 
 .model-card .card-sub {
   padding: 0 20px 14px;
@@ -164,14 +204,15 @@ body {
 .timeline-section .section-label { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-weight: 500; }
 .timeline {
   display: flex;
-  gap: 2px;
+  gap: 1px;
   height: 28px;
   align-items: flex-end;
+  overflow-x: auto;
 }
 .timeline .tick {
-  flex: 1;
-  min-width: 4px;
-  max-width: 12px;
+  flex: 1 1 0;
+  min-width: 2px;
+  max-width: 14px;
   height: 100%;
   border-radius: 3px;
   cursor: pointer;
@@ -386,6 +427,14 @@ body {
     </div>
   </div>
 
+  <div class="notice">
+    <span class="notice-icon">🛡️</span>
+    <div>
+      <strong>检测对象：用户实际请求过的账号。</strong>
+      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；一段时间内没有请求时，系统每 <span id="idleInterval">30</span> 分钟对近期使用过的账号做一次定时抽检。
+    </div>
+  </div>
+
   <div class="refresh-bar">
     <span id="refreshInfo">每 60 秒自动刷新</span>
     <button class="refresh-btn" onclick="loadData()">↻ 立即刷新</button>
@@ -393,7 +442,7 @@ body {
 
   <div id="summaryBar" class="summary-bar" style="display:none">
     <div class="stat">
-      <div><div class="num" id="statPool">0</div><div class="label">抽检账号池</div></div>
+      <div><div class="num" id="statPool">0</div><div class="label">最近检测账号池</div></div>
     </div>
     <div class="divider"></div>
     <div class="stat pass">
@@ -411,6 +460,14 @@ body {
     <div class="action-note" id="actionNote">不符账号已自动暂停调度</div>
   </div>
 
+  <div class="legend" id="legend" style="display:none">
+    <span class="legend-item"><i class="lg pass"></i>特征一致</span>
+    <span class="legend-item"><i class="lg fail"></i>特征不符</span>
+    <span class="legend-item"><i class="lg unknown"></i>证据不足</span>
+    <span class="legend-item"><i class="lg error"></i>检测失败</span>
+    <span class="legend-note">每个色块 = 一次真实检测；没有检测的时间段不显示</span>
+  </div>
+
   <div id="modelsContainer"></div>
 
   <div id="emptyState" class="empty-state" style="display:none">
@@ -420,7 +477,7 @@ body {
   </div>
 
   <div class="footer">
-    <p>本页面展示本站模型指纹检测结果，所有检测均为真实发起、真实记录。</p>
+    <p>本页面展示本站模型指纹检测结果，所有检测均为真实发起、真实记录，未经人工修改。</p>
     <p>检测基于 <a href="https://lm.ikale.io" target="_blank" rel="noopener">Dubias</a> 模型指纹库，结果为统计参考，不构成绝对真伪判定。</p>
     <p id="fpdVersion"></p>
   </div>
@@ -521,11 +578,15 @@ body {
 
   function renderSummary(snap) {
     const bar = document.getElementById('summaryBar');
-    if (!snap || !snap.models || snap.models.length === 0) {
+    const legend = document.getElementById('legend');
+    const hasData = !!(snap && snap.models && snap.models.some(m => (m.pool_size || 0) > 0));
+    if (!hasData) {
       bar.style.display = 'none';
+      legend.style.display = 'none';
       return;
     }
     bar.style.display = 'flex';
+    legend.style.display = 'flex';
     document.getElementById('statPool').textContent = snap.total_pool || 0;
     document.getElementById('statPass').textContent = snap.total_pass || 0;
     document.getElementById('statFail').textContent = snap.total_fail || 0;
@@ -542,12 +603,14 @@ body {
     }
   }
 
-  function renderTimeline(model, history) {
+  function renderTimeline(model, history, windowHours) {
     const points = history[model] || [];
-    if (points.length === 0) return '<div class="timeline-section"><div class="section-label">暂无历史记录</div></div>';
+    if (points.length === 0) {
+      return `<div class="timeline-section"><div class="section-label">近 ${windowHours} 小时没有检测记录</div></div>`;
+    }
 
-    // Show up to 96 points (24h at 15min intervals)
-    const maxPoints = 96;
+    // 每个色块 = 一次真实检测；没有检测的轮次不产生色块。
+    const maxPoints = 168;
     const display = points.slice(-maxPoints);
 
     let ticksHtml = '';
@@ -555,16 +618,17 @@ body {
       ticksHtml += `<div class="tick ${escHtml(p.state)}" data-idx="${i}" data-model="${escHtml(model)}" `
         + `data-time="${escHtml(p.checked_at)}" data-state="${escHtml(p.state)}" `
         + `data-verdict="${escHtml(p.verdict)}" data-top="${escHtml(p.top_model || '')}" `
-        + `data-conf="${p.confidence || 0}" data-pool="${p.pool_size || 0}" data-pass="${p.pool_pass || 0}">`
+        + `data-conf="${p.confidence || 0}" data-pool="${p.pool_size || 0}" data-pass="${p.pool_pass || 0}" `
+        + `data-fail="${p.pool_fail || 0}" data-error="${p.pool_error || 0}">`
         + `</div>`;
     });
 
-    const firstTime = display.length > 0 ? formatTime(display[0].checked_at) : '';
-    const lastTime = display.length > 0 ? formatTime(display[display.length - 1].checked_at) : '';
+    const firstTime = formatTime(display[0].checked_at);
+    const lastTime = formatTime(display[display.length - 1].checked_at);
 
     return `
       <div class="timeline-section">
-        <div class="section-label">近 ${display.length > 48 ? Math.round(display.length * 15 / 60) + ' 小时' : '24 小时'}检测记录（${display.length} 次）</div>
+        <div class="section-label">近 ${windowHours} 小时检测记录（${display.length} 次）</div>
         <div class="timeline">${ticksHtml}</div>
         <div class="timeline-labels"><span>${firstTime}</span><span>${lastTime}</span></div>
       </div>
@@ -641,9 +705,23 @@ body {
     return html;
   }
 
-  function renderModelCard(m, history) {
+  function renderModelCard(m, history, windowHours) {
     const isOpen = expandedCards[m.model] || false;
     const state = m.state || 'unknown';
+
+    // 近窗口内没有真实检测的型号：只显示中性占位，不显示任何判定。
+    if (!m.pool_size) {
+      return `<div class="model-card empty">
+        <div class="card-header">
+          <div class="left">
+            <span class="model-name">${escHtml(m.model)}</span>
+            <span class="platform-tag">${escHtml(m.platform || 'openai')}</span>
+          </div>
+          <span class="verdict-badge none"><span class="badge-dot"></span>暂无检测记录</span>
+        </div>
+        <div class="card-sub"><span class="item">近 ${windowHours} 小时没有用户请求该型号，未进行检测</span></div>
+      </div>`;
+    }
 
     let reportHtml = '';
     if (isOpen) {
@@ -691,7 +769,7 @@ body {
         ${m.pool_error > 0 ? `<span style="color:var(--yellow)">失败 ${m.pool_error}</span>` : ''}
         <span style="margin-left:auto">完成于 ${formatTime(m.finished_at)}</span>
       </div>
-      ${renderTimeline(m.model, history)}
+      ${renderTimeline(m.model, history, windowHours)}
       <div class="report-toggle ${isOpen ? 'open' : ''}" onclick="toggleReport('${escHtml(m.model)}')">
         <span>${isOpen ? '收起' : '展开'}鉴定报告</span>
         <span class="arrow">▼</span>
@@ -716,9 +794,10 @@ body {
     }
 
     emptyState.style.display = 'none';
+    const windowHours = snapshot.window_hours || 24;
     let html = '';
     snapshot.models.forEach(m => {
-      html += renderModelCard(m, snapshot.history || {});
+      html += renderModelCard(m, snapshot.history || {}, windowHours);
     });
     container.innerHTML = html;
 
@@ -741,13 +820,17 @@ body {
     const conf = parseFloat(el.dataset.conf);
     const pool = el.dataset.pool;
     const pass = el.dataset.pass;
+    const fail = parseInt(el.dataset.fail || '0', 10);
+    const errorCount = parseInt(el.dataset.error || '0', 10);
 
     tooltip.innerHTML = `
       <div class="tt-time">${formatTimeFull(time)}</div>
-      <div class="tt-row">${stateLabel(state)} · ${verdictLabel(verdict)}</div>
+      <div class="tt-row">${stateLabel(state)}${verdict === 'known_degraded' || verdict === 'other_model' ? '（' + verdictLabel(verdict) + '）' : ''}</div>
       ${topModel ? `<div class="tt-row">识别: ${escHtml(topModel)}</div>` : ''}
       ${conf > 0 ? `<div class="tt-row">置信度: ${formatPercent(conf)}</div>` : ''}
       ${pool > 0 ? `<div class="tt-row">账号池: ${pass}/${pool} 符合</div>` : ''}
+      ${fail > 0 ? `<div class="tt-row" style="color:var(--red)">不符: ${fail}</div>` : ''}
+      ${errorCount > 0 ? `<div class="tt-row" style="color:var(--yellow)">检测失败: ${errorCount}</div>` : ''}
     `;
     tooltip.classList.add('visible');
 
@@ -783,7 +866,9 @@ body {
         } else {
           snapshot = json.data;
           document.getElementById('lastUpdate').textContent = '最近更新 ' + formatTimeFull(snapshot.generated_at);
-          document.getElementById('intervalInfo').textContent = '每 ' + (snapshot.interval_min || 10) + ' 分钟自动检测';
+          document.getElementById('intervalInfo').textContent = '有请求时每 ' + (snapshot.interval_min || 10)
+            + ' 分钟检测 · 无请求时每 ' + (snapshot.idle_interval_min || 30) + ' 分钟定时检测';
+          document.getElementById('idleInterval').textContent = snapshot.idle_interval_min || 30;
           if (snapshot.fpd_version) {
             document.getElementById('fpdVersion').textContent = '检测库版本: fpd ' + snapshot.fpd_version;
           }

@@ -41,12 +41,12 @@ const (
 
 // 公开判定口径。
 const (
-	ModelIntegrityVerdictExpected       = "expected"        // 特征一致
-	ModelIntegrityVerdictKnownDegraded  = "known_degraded"  // 命中已知降级模型
-	ModelIntegrityVerdictOtherModel     = "other_model"     // 识别为其他型号
-	ModelIntegrityVerdictInconclusive   = "inconclusive"    // 证据不足
-	ModelIntegrityVerdictError          = "error"           // 检测失败
-	ModelIntegrityVerdictPoolSummary    = "pool_summary"    // 账号池聚合行
+	ModelIntegrityVerdictExpected      = "expected"       // 特征一致
+	ModelIntegrityVerdictKnownDegraded = "known_degraded" // 命中已知降级模型
+	ModelIntegrityVerdictOtherModel    = "other_model"    // 识别为其他型号
+	ModelIntegrityVerdictInconclusive  = "inconclusive"   // 证据不足
+	ModelIntegrityVerdictError         = "error"          // 检测失败
+	ModelIntegrityVerdictPoolSummary   = "pool_summary"   // 账号池聚合行
 )
 
 // 公开状态（页面色条用）。
@@ -72,14 +72,14 @@ type ModelIntegrityCandidate struct {
 
 // ModelIntegritySample 是单条样本的公开信息（不含提示词与回复正文）。
 type ModelIntegritySample struct {
-	Index          int    `json:"index"`
-	State          string `json:"state"` // complete | incomplete | error
-	ParsedCount    int    `json:"parsed_count"`
-	ExpectedCount  int    `json:"expected_count"`
-	FirstByteMs    int64  `json:"first_byte_ms,omitempty"`
-	DurationMs     int64  `json:"duration_ms,omitempty"`
-	ResponseModel  string `json:"response_model,omitempty"` // 上游回显的型号名
-	Accepted       bool   `json:"accepted"`
+	Index         int    `json:"index"`
+	State         string `json:"state"` // complete | incomplete | error
+	ParsedCount   int    `json:"parsed_count"`
+	ExpectedCount int    `json:"expected_count"`
+	FirstByteMs   int64  `json:"first_byte_ms,omitempty"`
+	DurationMs    int64  `json:"duration_ms,omitempty"`
+	ResponseModel string `json:"response_model,omitempty"` // 上游回显的型号名
+	Accepted      bool   `json:"accepted"`
 }
 
 // ModelIntegrityEvidence 是分维度证据项（公开）。
@@ -101,31 +101,31 @@ type ModelIntegrityExtraTest struct {
 
 // ModelIntegrityModelReport 是单个型号的公开鉴定报告。
 type ModelIntegrityModelReport struct {
-	Model          string                     `json:"model"`           // 申报型号
-	Platform       string                     `json:"platform"`        // openai | ...（预留）
-	State          string                     `json:"state"`           // pass | fail | unknown | error
-	Verdict        string                     `json:"verdict"`         // expected | known_degraded | other_model | inconclusive | error
-	Headline       string                     `json:"headline"`        // 特征一致 / 特征不符 / 证据不足 / 检测失败
-	DeclaredModel  string                     `json:"declared_model"`  // 申报型号（= Model，显式冗余便于前端）
-	TopModel       string                     `json:"top_model"`       // 识别首选
-	TopDisplayName string                     `json:"top_display_name,omitempty"`
-	TopFamily      string                     `json:"top_family,omitempty"`
-	Confidence     float64                    `json:"confidence"`      // 0~1
-	Calibrated     bool                       `json:"calibrated"`      // 该型号已校准
-	PoolSize       int                        `json:"pool_size"`       // 本次抽检账号池数量
-	PoolPass       int                        `json:"pool_pass"`       // 符合数量
-	PoolFail       int                        `json:"pool_fail"`       // 不符数量
-	PoolUnknown    int                        `json:"pool_unknown"`    // 证据不足数量
-	PoolError      int                        `json:"pool_error"`      // 检测失败数量
-	Held           bool                       `json:"held"`            // 是否存在被暂停调度的账号
-	UsedOutputs    int                        `json:"used_outputs"`    // 有效样本数
-	ExpectedOutput int                        `json:"expected_output"` // 期望样本数
-	Candidates     []ModelIntegrityCandidate  `json:"candidates,omitempty"`
-	Evidence       []ModelIntegrityEvidence   `json:"evidence,omitempty"`
-	Samples        []ModelIntegritySample     `json:"samples,omitempty"`
-	ExtraTests     []ModelIntegrityExtraTest  `json:"extra_tests,omitempty"` // 预留
-	FinishedAt     string                     `json:"finished_at"`     // 最近一次检测完成时间（ISO8601）
-	FpdVersion     string                     `json:"fpd_version,omitempty"`
+	Model          string                    `json:"model"`          // 申报型号
+	Platform       string                    `json:"platform"`       // openai | ...（预留）
+	State          string                    `json:"state"`          // pass | fail | unknown | error
+	Verdict        string                    `json:"verdict"`        // expected | known_degraded | other_model | inconclusive | error
+	Headline       string                    `json:"headline"`       // 特征一致 / 特征不符 / 证据不足 / 检测失败
+	DeclaredModel  string                    `json:"declared_model"` // 申报型号（= Model，显式冗余便于前端）
+	TopModel       string                    `json:"top_model"`      // 识别首选
+	TopDisplayName string                    `json:"top_display_name,omitempty"`
+	TopFamily      string                    `json:"top_family,omitempty"`
+	Confidence     float64                   `json:"confidence"`      // 0~1
+	Calibrated     bool                      `json:"calibrated"`      // 该型号已校准
+	PoolSize       int                       `json:"pool_size"`       // 本次抽检账号池数量
+	PoolPass       int                       `json:"pool_pass"`       // 符合数量
+	PoolFail       int                       `json:"pool_fail"`       // 不符数量
+	PoolUnknown    int                       `json:"pool_unknown"`    // 证据不足数量
+	PoolError      int                       `json:"pool_error"`      // 检测失败数量
+	Held           bool                      `json:"held"`            // 是否存在被暂停调度的账号
+	UsedOutputs    int                       `json:"used_outputs"`    // 有效样本数
+	ExpectedOutput int                       `json:"expected_output"` // 期望样本数
+	Candidates     []ModelIntegrityCandidate `json:"candidates,omitempty"`
+	Evidence       []ModelIntegrityEvidence  `json:"evidence,omitempty"`
+	Samples        []ModelIntegritySample    `json:"samples,omitempty"`
+	ExtraTests     []ModelIntegrityExtraTest `json:"extra_tests,omitempty"` // 预留
+	FinishedAt     string                    `json:"finished_at"`           // 最近一次检测完成时间（ISO8601）
+	FpdVersion     string                    `json:"fpd_version,omitempty"`
 	// 响应特征（仅记录，不参与判定）
 	MedianFirstByteMs int64 `json:"median_first_byte_ms,omitempty"`
 	MedianDurationMs  int64 `json:"median_duration_ms,omitempty"`
@@ -140,29 +140,32 @@ type ModelIntegrityHistoryPoint struct {
 	Confidence float64 `json:"confidence"`
 	PoolSize   int     `json:"pool_size"`
 	PoolPass   int     `json:"pool_pass"`
+	PoolFail   int     `json:"pool_fail"`
+	PoolError  int     `json:"pool_error"`
 }
 
 // ModelIntegritySnapshot 是公开快照（聚合所有型号 + 历史）。
 type ModelIntegritySnapshot struct {
-	Schema        string                                `json:"schema"`
-	GeneratedAt   string                                `json:"generated_at"`
-	WindowHours   int                                   `json:"window_hours"`   // 时间线窗口（默认 24）
-	IntervalMin   int                                   `json:"interval_min"`   // 检测间隔分钟（默认 10）
-	TotalPool     int                                   `json:"total_pool"`     // 本次抽检账号池总数
-	TotalPass     int                                   `json:"total_pass"`     // 符合总数
-	TotalFail     int                                   `json:"total_fail"`     // 不符总数
-	TotalUnknown  int                                   `json:"total_unknown"`  // 证据不足总数
-	TotalError    int                                   `json:"total_error"`    // 检测失败总数
-	Models        []ModelIntegrityModelReport           `json:"models"`
-	History       map[string][]ModelIntegrityHistoryPoint `json:"history"` // key = model
-	FpdVersion    string                                `json:"fpd_version,omitempty"`
-	Disclaimer    string                                `json:"disclaimer,omitempty"`
+	Schema          string                                  `json:"schema"`
+	GeneratedAt     string                                  `json:"generated_at"`
+	WindowHours     int                                     `json:"window_hours"`      // 时间线窗口（默认 24）
+	IntervalMin     int                                     `json:"interval_min"`      // 有实时流量时的检测间隔分钟（默认 10）
+	IdleIntervalMin int                                     `json:"idle_interval_min"` // 无实时流量时的定时抽检间隔分钟（默认 30）
+	TotalPool       int                                     `json:"total_pool"`        // 本次抽检账号池总数
+	TotalPass       int                                     `json:"total_pass"`        // 符合总数
+	TotalFail       int                                     `json:"total_fail"`        // 不符总数
+	TotalUnknown    int                                     `json:"total_unknown"`     // 证据不足总数
+	TotalError      int                                     `json:"total_error"`       // 检测失败总数
+	Models          []ModelIntegrityModelReport             `json:"models"`
+	History         map[string][]ModelIntegrityHistoryPoint `json:"history"` // key = model
+	FpdVersion      string                                  `json:"fpd_version,omitempty"`
+	Disclaimer      string                                  `json:"disclaimer,omitempty"`
 }
 
 // ModelIntegrityReportRequest 是内部上报请求体。
 type ModelIntegrityReportRequest struct {
-	Token    string                  `json:"token"`
-	Snapshot ModelIntegritySnapshot  `json:"snapshot"`
+	Token    string                 `json:"token"`
+	Snapshot ModelIntegritySnapshot `json:"snapshot"`
 }
 
 // modelIntegrityStore 是 Redis 存储接口（便于测试替换）。
@@ -190,18 +193,19 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 		return ModelIntegritySnapshot{}, fmt.Errorf("unsupported snapshot schema: %s", in.Schema)
 	}
 	out := ModelIntegritySnapshot{
-		Schema:       ModelIntegritySnapshotSchema,
-		GeneratedAt:  strings.TrimSpace(in.GeneratedAt),
-		WindowHours:  in.WindowHours,
-		IntervalMin:  in.IntervalMin,
-		TotalPool:    in.TotalPool,
-		TotalPass:    in.TotalPass,
-		TotalFail:    in.TotalFail,
-		TotalUnknown: in.TotalUnknown,
-		TotalError:   in.TotalError,
-		FpdVersion:   sanitizePublicToken(in.FpdVersion, 64),
-		Disclaimer:   sanitizePublicText(in.Disclaimer, 512),
-		History:      map[string][]ModelIntegrityHistoryPoint{},
+		Schema:          ModelIntegritySnapshotSchema,
+		GeneratedAt:     strings.TrimSpace(in.GeneratedAt),
+		WindowHours:     in.WindowHours,
+		IntervalMin:     in.IntervalMin,
+		IdleIntervalMin: in.IdleIntervalMin,
+		TotalPool:       in.TotalPool,
+		TotalPass:       in.TotalPass,
+		TotalFail:       in.TotalFail,
+		TotalUnknown:    in.TotalUnknown,
+		TotalError:      in.TotalError,
+		FpdVersion:      sanitizePublicToken(in.FpdVersion, 64),
+		Disclaimer:      sanitizePublicText(in.Disclaimer, 512),
+		History:         map[string][]ModelIntegrityHistoryPoint{},
 	}
 	if out.GeneratedAt == "" {
 		out.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
@@ -211,6 +215,9 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 	}
 	if out.IntervalMin <= 0 || out.IntervalMin > 1440 {
 		out.IntervalMin = 10
+	}
+	if out.IdleIntervalMin <= 0 || out.IdleIntervalMin > 1440 {
+		out.IdleIntervalMin = 30
 	}
 	if len(in.Models) > 64 {
 		return ModelIntegritySnapshot{}, errors.New("too many models in snapshot")
@@ -224,27 +231,27 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 			continue // 静默丢弃非法型号，避免把任意字符串带进公开页
 		}
 		nm := ModelIntegrityModelReport{
-			Model:          model,
-			Platform:       sanitizePublicToken(m.Platform, 32),
-			State:          normalizePublicState(m.State),
-			Verdict:        normalizePublicVerdict(m.Verdict),
-			Headline:       sanitizePublicText(m.Headline, 64),
-			DeclaredModel:  model,
-			TopModel:       sanitizePublicToken(m.TopModel, 64),
-			TopDisplayName: sanitizePublicText(m.TopDisplayName, 128),
-			TopFamily:      sanitizePublicToken(m.TopFamily, 32),
-			Confidence:     clamp01(m.Confidence),
-			Calibrated:     m.Calibrated,
-			PoolSize:       clampNonNegative(m.PoolSize),
-			PoolPass:       clampNonNegative(m.PoolPass),
-			PoolFail:       clampNonNegative(m.PoolFail),
-			PoolUnknown:    clampNonNegative(m.PoolUnknown),
-			PoolError:      clampNonNegative(m.PoolError),
-			Held:           m.Held,
-			UsedOutputs:    clampNonNegative(m.UsedOutputs),
-			ExpectedOutput: clampNonNegative(m.ExpectedOutput),
-			FinishedAt:     sanitizePublicToken(m.FinishedAt, 64),
-			FpdVersion:     sanitizePublicToken(m.FpdVersion, 64),
+			Model:             model,
+			Platform:          sanitizePublicToken(m.Platform, 32),
+			State:             normalizePublicState(m.State),
+			Verdict:           normalizePublicVerdict(m.Verdict),
+			Headline:          sanitizePublicText(m.Headline, 64),
+			DeclaredModel:     model,
+			TopModel:          sanitizePublicToken(m.TopModel, 64),
+			TopDisplayName:    sanitizePublicText(m.TopDisplayName, 128),
+			TopFamily:         sanitizePublicToken(m.TopFamily, 32),
+			Confidence:        clamp01(m.Confidence),
+			Calibrated:        m.Calibrated,
+			PoolSize:          clampNonNegative(m.PoolSize),
+			PoolPass:          clampNonNegative(m.PoolPass),
+			PoolFail:          clampNonNegative(m.PoolFail),
+			PoolUnknown:       clampNonNegative(m.PoolUnknown),
+			PoolError:         clampNonNegative(m.PoolError),
+			Held:              m.Held,
+			UsedOutputs:       clampNonNegative(m.UsedOutputs),
+			ExpectedOutput:    clampNonNegative(m.ExpectedOutput),
+			FinishedAt:        sanitizePublicToken(m.FinishedAt, 64),
+			FpdVersion:        sanitizePublicToken(m.FpdVersion, 64),
 			MedianFirstByteMs: clampNonNegative64(m.MedianFirstByteMs),
 			MedianDurationMs:  clampNonNegative64(m.MedianDurationMs),
 		}
@@ -330,7 +337,7 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 		out.TotalError += nm.PoolError
 	}
 
-	// 历史：只保留白名单型号、每个型号最多 96 个点（24h × 每 15 分钟）。
+	// 历史：只保留白名单型号、每个型号最多 200 个点（24h × 每小时约 8 次）。
 	for model, points := range in.History {
 		if !modelIntegrityModelPattern.MatchString(model) {
 			continue
@@ -345,8 +352,10 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 				Confidence: clamp01(p.Confidence),
 				PoolSize:   clampNonNegative(p.PoolSize),
 				PoolPass:   clampNonNegative(p.PoolPass),
+				PoolFail:   clampNonNegative(p.PoolFail),
+				PoolError:  clampNonNegative(p.PoolError),
 			})
-			if len(cleaned) >= 96 {
+			if len(cleaned) >= 200 {
 				break
 			}
 		}

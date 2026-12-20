@@ -59,16 +59,16 @@ func TestNormalizeSnapshotStripsSensitiveFields(t *testing.T) {
 		IntervalMin: 10,
 		Models: []ModelIntegrityModelReport{
 			{
-				Model:    "gpt-6.2-sol",
-				Platform: "openai",
-				State:    "pass",
-				Verdict:  "expected",
-				Headline: "特征一致",
-				TopModel: "gpt-6.2-sol",
-				Confidence: 0.994,
-				PoolSize: 2,
-				PoolPass: 2,
-				UsedOutputs: 3,
+				Model:          "gpt-6.2-sol",
+				Platform:       "openai",
+				State:          "pass",
+				Verdict:        "expected",
+				Headline:       "特征一致",
+				TopModel:       "gpt-6.2-sol",
+				Confidence:     0.994,
+				PoolSize:       2,
+				PoolPass:       2,
+				UsedOutputs:    3,
 				ExpectedOutput: 3,
 				Candidates: []ModelIntegrityCandidate{
 					{Rank: 1, Model: "gpt-6.2-sol", Probability: 0.994, IsDeclared: true},
@@ -270,6 +270,57 @@ func TestRedisStoreRoundTrip(t *testing.T) {
 	}
 	if got == nil || len(got.Models) != 1 {
 		t.Fatalf("snapshot = %+v", got)
+	}
+}
+
+func TestNormalizeSnapshotKeepsPoolBreakdownAndIdleInterval(t *testing.T) {
+	in := ModelIntegritySnapshot{
+		Schema:          ModelIntegritySnapshotSchema,
+		WindowHours:     24,
+		IntervalMin:     10,
+		IdleIntervalMin: 30,
+		Models: []ModelIntegrityModelReport{
+			{Model: "gpt-6.3-astra", State: "fail", Verdict: "other_model", PoolSize: 2, PoolPass: 1, PoolFail: 1},
+		},
+		History: map[string][]ModelIntegrityHistoryPoint{
+			"gpt-6.3-astra": {
+				{CheckedAt: "2026-12-20T12:00:00+08:00", State: "fail", Verdict: "other_model", PoolSize: 2, PoolPass: 1, PoolFail: 1, PoolError: 0},
+			},
+		},
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if out.IdleIntervalMin != 30 {
+		t.Fatalf("idle interval = %d", out.IdleIntervalMin)
+	}
+	if out.TotalFail != 1 || out.TotalPass != 1 || out.TotalPool != 2 {
+		t.Fatalf("totals pool=%d pass=%d fail=%d", out.TotalPool, out.TotalPass, out.TotalFail)
+	}
+	point := out.History["gpt-6.3-astra"][0]
+	if point.PoolFail != 1 || point.PoolError != 0 {
+		t.Fatalf("history point = %+v", point)
+	}
+
+	// 超过 200 个点时截断到 200。
+	in.History["gpt-6.3-astra"] = make([]ModelIntegrityHistoryPoint, 250)
+	out, err = normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(out.History["gpt-6.3-astra"]) != 200 {
+		t.Fatalf("history len = %d, want 200", len(out.History["gpt-6.3-astra"]))
+	}
+
+	// 非法 idle 间隔回落到 30。
+	in.IdleIntervalMin = 0
+	out, err = normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if out.IdleIntervalMin != 30 {
+		t.Fatalf("idle interval fallback = %d", out.IdleIntervalMin)
 	}
 }
 
