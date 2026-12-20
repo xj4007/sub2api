@@ -105,6 +105,8 @@ type ModelIntegrityExtraTest struct {
 	FinishedAt     string `json:"finished_at,omitempty"`
 	DurationMs     int64  `json:"duration_ms,omitempty"`
 	OutputTokens   int    `json:"output_tokens,omitempty"`
+	Attempts       int    `json:"attempts,omitempty"` // 实际请求次数（含重试）
+	Held           bool   `json:"held,omitempty"`     // 连续失败且账号不可达时已暂停该账号调度
 }
 
 // ModelIntegrityModelReport 是单个型号的公开鉴定报告。
@@ -344,6 +346,8 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 				FinishedAt:     sanitizePublicToken(t.FinishedAt, 64),
 				DurationMs:     clampNonNegative64(t.DurationMs),
 				OutputTokens:   clampNonNegative(t.OutputTokens),
+				Attempts:       clampNonNegative(t.Attempts),
+				Held:           t.Held,
 			})
 		}
 		out.Models = append(out.Models, nm)

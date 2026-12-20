@@ -74,13 +74,16 @@ func normalizeOpenAIDegradeGuardConfig(cfg openAIDegradeGuardConfig) openAIDegra
 // OpenAIDegradeGuardRequest is the body accepted by the local detector's internal endpoint.
 type OpenAIDegradeGuardRequest struct {
 	Token          string  `json:"token"`
-	Action         string  `json:"action"` // "availability" | "report"
+	Action         string  `json:"action"` // "availability" | "report" | "report_unreachable"
 	AccountID      int64   `json:"account_id,omitempty"`
 	Model          string  `json:"model"`
 	Verdict        string  `json:"verdict,omitempty"` // expected | known_degraded | other_model | inconclusive | error
 	TopModel       string  `json:"top_model,omitempty"`
 	TopProbability float64 `json:"top_probability,omitempty"`
 	UsedOutputs    int     `json:"used_outputs,omitempty"`
+	// report_unreachable：扩展测试连续多次请求上游仍失败（账号不可达）时使用。
+	Reason   string `json:"reason,omitempty"`   // 受控短码，例如 "HTTP 524" / "timeout" / "connection"
+	Attempts int    `json:"attempts,omitempty"` // 已尝试次数（含重试）
 }
 
 // OpenAIDegradeGuardResult is returned to the local detector for logging/decision.
@@ -186,6 +189,8 @@ func (s *RateLimitService) HandleOpenAIDegradeGuardRequest(ctx context.Context, 
 		}, nil
 	case "report":
 		return s.handleOpenAIDegradeGuardReport(ctx, cfg, req)
+	case "report_unreachable":
+		return s.handleOpenAIDegradeGuardUnreachable(ctx, cfg, req)
 	default:
 		return OpenAIDegradeGuardResult{}, fmt.Errorf("unknown openai degrade guard action: %s", req.Action)
 	}
@@ -255,6 +260,91 @@ func (s *RateLimitService) handleOpenAIDegradeGuardReport(ctx context.Context, c
 	default:
 		return OpenAIDegradeGuardResult{}, fmt.Errorf("unknown openai degrade guard verdict: %s", req.Verdict)
 	}
+}
+
+// openAIDegradeGuardUnreachableCodes 是允许写进停调 reason 的失败短码白名单。
+// 上游响应文案、密钥片段等一律收敛为 "error"，避免把不可信内容写进账号状态。
+var openAIDegradeGuardUnreachableCodes = map[string]struct{}{
+	"timeout": {}, "connection": {}, "non_json": {}, "too_large": {}, "bad_response": {}, "error": {},
+}
+
+func sanitizeOpenAIDegradeGuardUnreachableCode(code string) string {
+	code = strings.TrimSpace(code)
+	if len(code) == 8 && strings.HasPrefix(code, "HTTP ") {
+		digits := true
+		for _, r := range code[5:] {
+			if r < '0' || r > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return code
+		}
+	}
+	if _, ok := openAIDegradeGuardUnreachableCodes[code]; ok {
+		return code
+	}
+	return "error"
+}
+
+// openAIDegradeGuardUnreachableReason 生成"上游不可达"停调 reason。
+func openAIDegradeGuardUnreachableReason(code string, attempts int) string {
+	code = sanitizeOpenAIDegradeGuardUnreachableCode(code)
+	if attempts < 1 {
+		attempts = 1
+	}
+	if attempts > 9 {
+		attempts = 9
+	}
+	return fmt.Sprintf("%s:unreachable;attempts=%d;last=%s", openAIDegradeGuardReason, attempts, code)
+}
+
+// handleOpenAIDegradeGuardUnreachable 处理"账号上游不可达"上报：扩展测试（糖果题/鹈鹕图）
+// 连续多次请求仍失败，且短请求探测也无法响应时，暂停该账号的该型号调度。
+// 与指纹降智共用同一个独立 scope、最低可用账号保护和复检恢复路径。
+func (s *RateLimitService) handleOpenAIDegradeGuardUnreachable(ctx context.Context, cfg openAIDegradeGuardConfig, req OpenAIDegradeGuardRequest) (OpenAIDegradeGuardResult, error) {
+	if req.AccountID <= 0 || req.Model == "" {
+		return OpenAIDegradeGuardResult{}, errors.New("account_id and model are required")
+	}
+	account, err := s.accountRepo.GetByID(ctx, req.AccountID)
+	if err != nil {
+		return OpenAIDegradeGuardResult{}, err
+	}
+	scope := openAIDegradeGuardScope(req.Model)
+	if scope == "" {
+		return OpenAIDegradeGuardResult{}, errors.New("model is required")
+	}
+	reason := openAIDegradeGuardUnreachableReason(req.Reason, req.Attempts)
+	held := accountHasActiveDegradeGuard(account, req.Model)
+
+	if held {
+		if cfg.DryRun {
+			return OpenAIDegradeGuardResult{Action: "would_refresh", MinAvailable: cfg.MinAvailableAccountsPerModel}, nil
+		}
+		if err := s.accountRepo.SetModelRateLimit(ctx, req.AccountID, scope, time.Now().Add(time.Duration(cfg.HoldTTLSeconds)*time.Second), reason); err != nil {
+			return OpenAIDegradeGuardResult{}, err
+		}
+		slog.Info("openai_degrade_guard_unreachable_refreshed", "account_id", req.AccountID, "model", req.Model, "reason", reason)
+		return OpenAIDegradeGuardResult{Action: "hold_refreshed", MinAvailable: cfg.MinAvailableAccountsPerModel}, nil
+	}
+
+	count, err := s.countOpenAIDegradeGuardSchedulable(ctx, req.Model)
+	if err != nil {
+		return OpenAIDegradeGuardResult{}, err
+	}
+	if count-1 < cfg.MinAvailableAccountsPerModel {
+		slog.Info("openai_degrade_guard_unreachable_skipped", "reason", "min_available_accounts", "account_id", req.AccountID, "model", req.Model, "available", count, "min_available", cfg.MinAvailableAccountsPerModel)
+		return OpenAIDegradeGuardResult{Action: "skipped_min_available", Available: count, MinAvailable: cfg.MinAvailableAccountsPerModel}, nil
+	}
+	if cfg.DryRun {
+		return OpenAIDegradeGuardResult{Action: "would_hold", Available: count, MinAvailable: cfg.MinAvailableAccountsPerModel}, nil
+	}
+	if err := s.accountRepo.SetModelRateLimit(ctx, req.AccountID, scope, time.Now().Add(time.Duration(cfg.HoldTTLSeconds)*time.Second), reason); err != nil {
+		return OpenAIDegradeGuardResult{}, err
+	}
+	slog.Info("openai_degrade_guard_unreachable_hold_applied", "account_id", req.AccountID, "model", req.Model, "reason", reason, "available", count)
+	return OpenAIDegradeGuardResult{Action: "hold_applied", Available: count, MinAvailable: cfg.MinAvailableAccountsPerModel}, nil
 }
 
 // OpenAIDegradeGuardAPIToken returns the current internal api_token for the

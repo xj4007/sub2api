@@ -361,6 +361,7 @@ func TestNormalizeSnapshotExtraTestsAndSVG(t *testing.T) {
 			ExtraTests: []ModelIntegrityExtraTest{
 				{Key: "candy", Label: "糖果题", State: "pass", Summary: "回答 21，符合预期", Answer: "21", ExpectedAnswer: "21", Output: "最终答案：21", FinishedAt: "2026-12-20T18:00:00+08:00"},
 				{Key: "pelican", Label: "鹈鹕图", State: "info", Summary: "已生成", SVG: safeSVG},
+				{Key: "candy", Label: "糖果题", State: "error", Summary: "检测失败", Detail: "HTTP 524（3 次请求均失败）；已暂停该账号调度", Attempts: 3, Held: true},
 			},
 		}},
 	}
@@ -369,8 +370,11 @@ func TestNormalizeSnapshotExtraTestsAndSVG(t *testing.T) {
 		t.Fatalf("normalize: %v", err)
 	}
 	extras := out.Models[0].ExtraTests
-	if len(extras) != 2 {
+	if len(extras) != 3 {
 		t.Fatalf("extras = %d", len(extras))
+	}
+	if !extras[2].Held || extras[2].Attempts != 3 || extras[2].State != "error" {
+		t.Fatalf("held candy = %+v", extras[2])
 	}
 	if extras[0].Answer != "21" || extras[0].ExpectedAnswer != "21" || extras[0].State != "pass" {
 		t.Fatalf("candy = %+v", extras[0])
