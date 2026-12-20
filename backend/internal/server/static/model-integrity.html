@@ -705,6 +705,13 @@ body {
     return html;
   }
 
+  function originText(origin) {
+    if (origin === 'active') return '实时流量触发';
+    if (origin === 'idle') return '定时抽检';
+    if (origin === 'recheck') return '暂停账号复检';
+    return '';
+  }
+
   function renderModelCard(m, history, windowHours) {
     const isOpen = expandedCards[m.model] || false;
     const state = m.state || 'unknown';
@@ -719,7 +726,7 @@ body {
           </div>
           <span class="verdict-badge none"><span class="badge-dot"></span>暂无检测记录</span>
         </div>
-        <div class="card-sub"><span class="item">近 ${windowHours} 小时没有用户请求该型号，未进行检测</span></div>
+        <div class="card-sub"><span class="item">近 ${windowHours} 小时没有该型号的检测记录</span></div>
       </div>`;
     }
 
@@ -767,6 +774,7 @@ body {
         ${m.pool_fail > 0 ? `<span style="color:var(--red)">不符 ${m.pool_fail}</span>` : ''}
         ${m.pool_unknown > 0 ? `<span style="color:var(--gray)">证据不足 ${m.pool_unknown}</span>` : ''}
         ${m.pool_error > 0 ? `<span style="color:var(--yellow)">失败 ${m.pool_error}</span>` : ''}
+        ${originText(m.origin) ? `<span>触发：${originText(m.origin)}</span>` : ''}
         <span style="margin-left:auto">完成于 ${formatTime(m.finished_at)}</span>
       </div>
       ${renderTimeline(m.model, history, windowHours)}
@@ -822,8 +830,7 @@ body {
     const pass = el.dataset.pass;
     const fail = parseInt(el.dataset.fail || '0', 10);
     const errorCount = parseInt(el.dataset.error || '0', 10);
-    const origin = el.dataset.origin || '';
-    const originLabel = origin === 'active' ? '实时流量触发' : origin === 'idle' ? '定时抽检' : origin === 'recheck' ? '暂停账号复检' : '';
+    const originLabel = originText(el.dataset.origin || '');
 
     tooltip.innerHTML = `
       <div class="tt-time">${formatTimeFull(time)}</div>
