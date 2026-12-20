@@ -113,6 +113,7 @@ func (a *Account) activeModelRateLimitDiagnostic(ctx context.Context, requestedM
 // modelRateLimitDiagnosticReasonPrefixes 列出会写入模型级冷却的既有 reason。
 // 诊断只透传这些受控值（必要时截掉后缀），避免把上游响应文案带进日志。
 var modelRateLimitDiagnosticReasonPrefixes = []string{
+	openAIDegradeGuardReason,
 	upstreamModelNotFoundReason,
 	upstreamModelNotFound401Reason,
 	upstreamCodexPlanGatedModelReason,
@@ -182,6 +183,14 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		}
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) && modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)
+		}
+		if scope := openAIDegradeGuardScope(modelKey); scope != "" {
+			keys = append(keys, scope)
+		}
+		if upstreamModel := canonicalOpenAIAccountSchedulingModel(a, requestedModel); upstreamModel != "" && upstreamModel != modelKey {
+			if scope := openAIDegradeGuardScope(upstreamModel); scope != "" {
+				keys = append(keys, scope)
+			}
 		}
 	case PlatformAnthropic:
 		if isAnthropicFableModel(modelKey) && modelKey != anthropicFableRateLimitKey {
