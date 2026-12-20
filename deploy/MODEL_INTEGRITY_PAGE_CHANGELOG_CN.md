@@ -144,3 +144,22 @@ check.py (DSH 定时任务, 每 5 分钟)
 - 自定义菜单（管理员 API 写入 `custom_menu_items`）：`{"id":"model-integrity","label":"模型指纹智商检测","url":"/model-integrity","visibility":"user","sort_order":0,"hide_open_button":true}`
 - 定时任务 `schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031` 14:17 恢复 active；14:20 全量扫描已上报公开快照（total_pool=1、total_pass=1）。
 - 本地隔离验证：独立 Compose 项目 `sub2api-local-verify-20261220`（127.0.0.1:18097）+ 临时 PostgreSQL 18 / Redis 8；验证后已清理。
+
+## 9. 更新后的 DSH 定时任务提示词
+
+> 旧版「只检测、只报告，不自动停调」提示词已被 degrade guard 取代；现行任务（schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031）使用下面这版，新建 DSH 定时任务时可整段复制。
+
+```text
+OpenAI 文本模型降智守卫巡检（5 分钟）
+
+执行：
+python3 /opt/sub2api-degrade-check/check.py
+
+脚本会：只读查询最近 3 分钟活跃的目标账号模型（gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-sol、gpt-5.6-sol），并对已 held 的账号模型做 5 分钟复检；直连账号上游用 Dubias CLI 检测，并按结果上报 sub2api openai_degrade_guard（检测到降智会自动停调、恢复会解除、达到最低可用保护会跳过）。全量扫描轮次还会把脱敏公开快照上报到「模型指纹智商检测」公开页（/model-integrity），报告在 /opt/sub2api-degrade-check/reports/latest.json。
+
+读取脚本 stdout JSON，用中文简洁汇报：
+1. 本轮 scan_performed、活跃账号×模型数、recheck 数；
+2. 每个结果：账号 ID/名称、目标模型、判定（expected=同模型、known_degraded=疑似降智、other_model=其他模型、inconclusive=不确定）、top 候选及概率、有效样本数、guard action；
+3. 若有 skipped 或 error，一并说明；若 stderr 出现 [model-integrity] 上报失败信息，也一并说明。
+不要自行重发检测请求；不要直接修改数据库、sub2api 配置或本任务；不要打印/记录 API Key、api_token 或 SSH 密码。
+```
