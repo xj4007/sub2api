@@ -355,3 +355,5 @@ node --check /tmp/mi-check.js
 - 功能提交：`4d31751915bcaf18b26bb0b6379c0c539b84c56d`。
 - 镜像 Tag：`dev-main-4d31751915bc-20261220T110001Z`；Digest：`sha256:26a4e9373a7d38f2788c0ea545268d9607f40b40b7b6773c732a5ac9dd94f4ca`。
 - 五台逐台更新成功：App-2 backup `20261220T111348Z`、App-11 `111403Z`、App-12 `111430Z`、App-13 `111449Z`、App-14 `111517Z`；均 running/healthy、restarts 0。
+- 首轮生产扩展测试（19:16–19:29）：两个公开型号糖果题均 `answer=21` / `pass`；gpt-6.2-sol 鹈鹕图成功，公开 SVG 11475 字节；gpt-6.3-astra 鹈鹕图上游 HTTP 524，页面如实显示检测失败，下一小时自动重试。本轮没有指纹结果、guard action 为空。
+- 五台与两个域名公开快照一致（`generated_at=2026-12-20T19:29:05+08:00`），均包含 candy/pelican；真实生产快照 jsdom 渲染无错误，SVG 预览与放大正常，敏感字段扫描通过。
