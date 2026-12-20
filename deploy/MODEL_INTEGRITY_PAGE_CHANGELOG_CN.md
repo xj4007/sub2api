@@ -128,3 +128,19 @@ check.py (DSH 定时任务, 每 5 分钟)
 - 内部上报接口使用与 degrade guard 相同的 `api_token` 校验
 - 页面 CSP 限制了脚本来源为 `'self' 'unsafe-inline'`（内联 JS），无外部依赖
 - 自定义菜单的相对路径 URL 不会拼接用户 token 到查询参数中
+
+## 8. 部署记录（2026-12-20）
+
+- 代码提交：`074d48d093a68b4e7fa36c4f119f2d89268a9fec` `feat(openai): add model integrity public page for fingerprint detection results`
+- 镜像 Tag：`dev-main-074d48d093a6-20261220T055922Z`
+- 镜像 Digest：`sha256:98172227fbd3da98f42e9ae3f121bfdfa900a3b43b043a90c4df508a320523b8`
+- 构建：`/tmp/Dockerfile.sub2api-deploy-20261220` + `GOLANG_IMAGE=local/golang:1.27.2-alpine` + `ALPINE_IMAGE=alpine:3.21` + `NODE_IMAGE=node:24-alpine`；首次 push 超时，重试成功。
+- 五台已逐台更新并核对（before 均为 `sha256:4a9142bb...`，after 均为上列 digest；running/healthy、restarts 0、本机与公网 health 200、`/model-integrity` 200）：
+  - App-2 43.173.102.239 backup `20261220T061326Z`
+  - App-11 154.21.198.41 backup `20261220T061356Z`
+  - App-12 107.149.99.122 backup `20261220T061445Z`
+  - App-13 104.233.150.24 backup `20261220T061510Z`
+  - App-14 186.244.211.15 backup `20261220T061535Z`
+- 自定义菜单（管理员 API 写入 `custom_menu_items`）：`{"id":"model-integrity","label":"模型指纹智商检测","url":"/model-integrity","visibility":"user","sort_order":0,"hide_open_button":true}`
+- 定时任务 `schedule-6c87285a-c200-4a8d-8080-50dbbb9ed031` 14:17 恢复 active；14:20 全量扫描已上报公开快照（total_pool=1、total_pass=1）。
+- 本地隔离验证：独立 Compose 项目 `sub2api-local-verify-20261220`（127.0.0.1:18097）+ 临时 PostgreSQL 18 / Redis 8；验证后已清理。
