@@ -61,24 +61,53 @@ body {
   padding: 20px;
   transition: background 0.3s, color 0.3s;
 }
-.container { max-width: 860px; margin: 0 auto; }
-.header { margin-bottom: 24px; }
+.container { max-width: none; margin: 0; }
+.header { margin-bottom: 16px; }
 .header h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 10px; }
 .header h1 .icon { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-bg); border-radius: 8px; font-size: 16px; }
 .header .meta { color: var(--text-secondary); font-size: 13px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .header .meta .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); display: inline-block; }
 .header .meta .dot.loading { background: var(--yellow); animation: pulse 1.5s infinite; }
 
-/* Group sections */
-.group-section { margin-bottom: 26px; }
+/* Group columns：每个分组一列横向并排；列内独立纵向滚动，列头吸顶 */
+.refresh-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.groups-toolbar { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-muted); }
+.scroll-btns { display: flex; gap: 6px; }
+.scroll-btns button { width: 30px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text-secondary); cursor: pointer; font-size: 15px; line-height: 1; }
+.scroll-btns button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.scroll-btns button:disabled { opacity: 0.4; cursor: default; }
+.groups-row {
+  display: flex;
+  align-items: stretch;
+  gap: 16px;
+  overflow-x: auto;
+  padding-bottom: 12px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+.group-section {
+  flex: 1 0 340px;
+  min-width: 0;
+  height: calc(100vh - 236px);
+  min-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scroll-snap-align: start;
+  container-type: inline-size;
+}
+.group-section.fixed { flex-grow: 1.35; flex-basis: 460px; }
 .group-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin: 4px 0 12px;
-  padding-bottom: 8px;
+  margin: 0 0 12px;
+  padding: 10px 0 8px;
+  background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
 .group-head .group-title { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 700; }
@@ -109,11 +138,11 @@ body {
 .legend {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 6px 14px;
   flex-wrap: wrap;
   font-size: 12px;
   color: var(--text-secondary);
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   padding: 0 2px;
 }
 .legend .legend-item { display: inline-flex; align-items: center; gap: 5px; }
@@ -122,7 +151,7 @@ body {
 .legend .lg.fail { background: var(--red); }
 .legend .lg.unknown { background: var(--gray); opacity: 0.6; }
 .legend .lg.error { background: var(--yellow); }
-.legend .legend-note { color: var(--text-muted); margin-left: auto; }
+.legend .legend-note { color: var(--text-muted); width: 100%; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
 
 /* Summary bar */
@@ -130,8 +159,8 @@ body {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px 20px;
-  margin-bottom: 20px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -167,7 +196,7 @@ body {
   box-shadow: var(--shadow);
 }
 .model-card .card-header {
-  padding: 18px 20px;
+  padding: 14px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -207,18 +236,18 @@ body {
 .model-card.empty .card-sub { color: var(--text-muted); font-size: 13px; }
 
 .model-card .card-sub {
-  padding: 0 20px 14px;
+  padding: 0 16px 10px;
   display: flex;
-  gap: 20px;
+  gap: 4px 14px;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
 .model-card .card-sub .item { display: flex; align-items: center; gap: 4px; }
 .model-card .card-sub .item strong { color: var(--text); font-weight: 600; }
 
 /* Timeline */
-.timeline-section { padding: 0 20px 16px; }
+.timeline-section { padding: 0 16px 12px; }
 .timeline-section .section-label { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-weight: 500; }
 .timeline {
   display: flex;
@@ -271,7 +300,7 @@ body {
 
 /* Expandable report */
 .report-toggle {
-  padding: 12px 20px;
+  padding: 10px 16px;
   border-top: 1px solid var(--border);
   cursor: pointer;
   display: flex;
@@ -291,13 +320,13 @@ body {
 .report-body {
   display: none;
   border-top: 1px solid var(--border);
-  padding: 20px;
+  padding: 16px;
 }
 .report-body.open { display: block; }
 
 /* Evidence section */
-.evidence-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
-@media (max-width: 640px) { .evidence-grid { grid-template-columns: 1fr; } }
+.evidence-grid { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 20px; }
+@container (min-width: 520px) { .evidence-grid { grid-template-columns: 1fr 1fr; } }
 .evidence-item {
   padding: 14px;
   border-radius: 8px;
@@ -412,70 +441,115 @@ body {
 
 /* Extra tests: candy answer + pelican SVG, display only */
 .extra-tests {
-  padding: 16px 20px 18px;
+  padding: 14px 16px 16px;
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 45%, transparent);
 }
-.extra-tests-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.extra-tests-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .extra-tests-title strong { font-size: 14px; }
 .extra-tests-title span { font-size: 11px; color: var(--text-muted); }
-.extra-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.extra-card {
+.extra-block {
   min-width: 0;
-  padding: 14px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--card);
+  margin-bottom: 10px;
 }
-.extra-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.extra-card-icon { font-size: 18px; }
+.extra-block-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.extra-card-icon { font-size: 16px; }
 .extra-card-title { font-size: 13px; font-weight: 700; }
-.extra-card-badge { margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 12px; }
-.extra-card-badge.pass { color: var(--green); background: var(--green-bg); }
-.extra-card-badge.fail { color: var(--red); background: var(--red-bg); }
-.extra-card-badge.info { color: var(--accent); background: var(--accent-bg); }
-.extra-card-badge.error { color: var(--yellow); background: var(--yellow-bg); }
-.extra-card-badge.unknown { color: var(--gray); background: var(--gray-bg); }
-.extra-card-summary { font-size: 13px; color: var(--text); margin-bottom: 8px; line-height: 1.55; }
-.extra-card-meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); margin-top: 8px; }
-.extra-held { color: var(--red); font-weight: 600; }
-.candy-answer { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 10px; }
-.candy-answer strong { font-size: 30px; line-height: 1; font-family: "SF Mono", "Fira Code", monospace; }
-.candy-answer strong.pass { color: var(--green); }
-.candy-answer strong.fail { color: var(--red); }
-.candy-answer span { color: var(--text-secondary); font-size: 12px; }
-.extra-details { margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.extra-block-note { margin-left: auto; font-size: 11px; color: var(--text-muted); }
+.c-badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 10px; }
+.c-badge.pass { color: var(--green); background: var(--green-bg); }
+.c-badge.fail { color: var(--red); background: var(--red-bg); }
+.c-badge.info { color: var(--accent); background: var(--accent-bg); }
+.c-badge.error { color: var(--yellow); background: var(--yellow-bg); }
+.c-badge.unknown { color: var(--gray); background: var(--gray-bg); }
+
+/* 糖果题：每行一次记录，点开看输出摘要 */
+.candy-list { display: flex; flex-direction: column; gap: 4px; }
+.candy-row { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12px; }
+.candy-row > summary {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 10px; cursor: pointer; user-select: none; list-style: none;
+}
+.candy-row > summary::-webkit-details-marker { display: none; }
+.candy-row .c-time { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.candy-row .c-answer { font-size: 16px; font-weight: 700; font-family: "SF Mono", "Fira Code", monospace; min-width: 28px; }
+.candy-row .c-answer.pass { color: var(--green); }
+.candy-row .c-answer.fail { color: var(--red); }
+.candy-row .c-meta { margin-left: auto; color: var(--text-muted); font-size: 11px; }
+.candy-body { padding: 0 10px 8px; }
+.candy-output {
+  white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto;
+  background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px; font-size: 11px; line-height: 1.55; margin: 0;
+}
+.candy-detail { font-size: 11px; color: var(--text-secondary); margin-top: 6px; }
+.extra-held { color: var(--red); font-weight: 600; font-size: 11px; margin-top: 4px; }
+.extra-details { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
 .extra-details summary { cursor: pointer; color: var(--accent); user-select: none; }
-.extra-details pre { white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; background: var(--bg); border-radius: 6px; padding: 8px; font-size: 11px; line-height: 1.55; }
-.pelican-preview {
-  display: block;
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 10;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  background: #fff;
-  cursor: zoom-in;
+.extra-details pre {
+  white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto;
+  background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px; font-size: 11px; line-height: 1.55; margin-top: 6px;
 }
-.pelican-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.pelican-preview .zoom-label {
-  position: absolute; right: 8px; bottom: 8px; padding: 3px 8px; border-radius: 6px;
-  color: #fff; background: rgba(15,23,42,.72); font-size: 11px;
+.extra-note { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+.more-btn {
+  margin-top: 8px; width: 100%; padding: 6px 10px; border: 1px dashed var(--border);
+  border-radius: 8px; background: none; color: var(--accent); font-size: 12px; cursor: pointer;
 }
-.pelican-error { display: grid; place-items: center; min-height: 130px; border: 1px dashed var(--border); border-radius: 8px; color: var(--text-muted); font-size: 12px; }
+.more-btn:hover { background: var(--accent-bg); }
+
+/* 鹈鹕图：缩略图胶片条，图片按需加载 */
+.pelican-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.pelican-thumb {
+  position: relative; display: block; width: 100%; aspect-ratio: 4 / 3; padding: 0;
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #fff;
+}
+button.pelican-thumb { cursor: zoom-in; }
+button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
+.pelican-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pelican-thumb .t-time {
+  position: absolute; left: 4px; bottom: 4px; padding: 1px 5px; border-radius: 5px;
+  font-size: 10px; color: #fff; background: rgba(15,23,42,.72); font-variant-numeric: tabular-nums;
+}
+.pelican-thumb.empty, .pelican-thumb.expired {
+  display: grid; place-items: center; background: var(--gray-bg); border-style: dashed; cursor: default;
+}
+.pelican-thumb .t-empty { font-size: 11px; color: var(--text-muted); }
+
+/* 大图查看器 */
 .svg-modal {
   display: none; position: fixed; inset: 0; z-index: 2000; background: rgba(2,6,23,.82);
   align-items: center; justify-content: center; padding: 24px;
 }
 .svg-modal.open { display: flex; }
 .svg-modal-inner { width: min(1100px, 96vw); max-height: 92vh; display: flex; flex-direction: column; gap: 10px; }
-.svg-modal-toolbar { display: flex; align-items: center; justify-content: space-between; color: #fff; font-size: 13px; }
-.svg-modal-toolbar .actions { display: flex; gap: 8px; }
-.svg-modal-toolbar a, .svg-modal-toolbar button { color: #fff; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2); border-radius: 6px; padding: 5px 10px; cursor: pointer; text-decoration: none; }
-.svg-modal-image { width: 100%; max-height: 80vh; object-fit: contain; background: #fff; border-radius: 10px; }
-@media (max-width: 680px) { .extra-grid { grid-template-columns: 1fr; } .svg-modal { padding: 10px; } }
+.svg-modal-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: #fff; font-size: 13px; }
+.svg-modal-toolbar .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.svg-modal-toolbar a, .svg-modal-toolbar button {
+  color: #fff; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.2);
+  border-radius: 6px; padding: 5px 10px; cursor: pointer; text-decoration: none; font-size: 13px;
+}
+.svg-modal-toolbar a:hover, .svg-modal-toolbar button:hover { background: rgba(255,255,255,.22); }
+.svg-modal-body { position: relative; display: flex; align-items: center; justify-content: center; min-height: 200px; }
+.svg-modal-image { width: 100%; max-height: 78vh; object-fit: contain; background: #fff; border-radius: 10px; }
+.svg-modal-placeholder {
+  display: grid; place-items: center; width: 100%; min-height: 240px; border-radius: 10px;
+  background: rgba(255,255,255,.08); color: #fff; font-size: 14px;
+}
+.svg-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px;
+  border-radius: 50%; border: 1px solid rgba(255,255,255,.3); background: rgba(15,23,42,.6);
+  color: #fff; font-size: 20px; line-height: 1; cursor: pointer;
+}
+.svg-nav.prev { left: 10px; }
+.svg-nav.next { right: 10px; }
+.svg-nav:disabled { opacity: 0.35; cursor: default; }
+.svg-modal-info { color: rgba(255,255,255,.8); font-size: 12px; text-align: center; }
+@media (max-width: 680px) { .svg-modal { padding: 10px; } .svg-nav { width: 34px; height: 34px; } }
 
 /* Scrollbar */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -504,10 +578,19 @@ body {
 
   <div class="refresh-bar">
     <span id="refreshInfo">每 60 秒自动刷新</span>
-    <button class="refresh-btn" onclick="loadData()">↻ 立即刷新</button>
+    <div class="refresh-actions">
+      <span class="groups-toolbar" id="groupsToolbar" style="display:none">
+        <span id="groupsCount"></span>
+        <span class="scroll-btns">
+          <button type="button" id="scrollLeftBtn" aria-label="向左滚动">‹</button>
+          <button type="button" id="scrollRightBtn" aria-label="向右滚动">›</button>
+        </span>
+      </span>
+      <button class="refresh-btn" onclick="loadData()">↻ 立即刷新</button>
+    </div>
   </div>
 
-  <div id="modelsContainer"></div>
+  <div id="modelsContainer" class="groups-row"></div>
 
   <div id="emptyState" class="empty-state" style="display:none">
     <div class="icon">📡</div>
@@ -523,13 +606,19 @@ body {
 </div>
 
 <div class="tooltip" id="tooltip"></div>
-<div class="svg-modal" id="svgModal" onclick="closeSVGModal(event)">
+<div class="svg-modal" id="svgModal" onclick="closePelicanModal(event)">
   <div class="svg-modal-inner" onclick="event.stopPropagation()">
     <div class="svg-modal-toolbar">
       <span id="svgModalTitle">鹈鹕图 · SVG 动画</span>
-      <div class="actions"><a id="svgDownload" href="#" download="pelican.svg">下载 SVG</a><button type="button" onclick="closeSVGModal()">关闭</button></div>
+      <div class="actions"><a id="svgDownload" href="#" download="pelican.svg">下载 SVG</a><button type="button" onclick="closePelicanModal()">关闭</button></div>
     </div>
-    <img class="svg-modal-image" id="svgModalImage" alt="鹈鹕骑自行车 SVG 动画大图">
+    <div class="svg-modal-body">
+      <button type="button" class="svg-nav prev" id="svgPrev" onclick="pelicanStep(-1)" aria-label="上一张">‹</button>
+      <img class="svg-modal-image" id="svgModalImage" alt="鹈鹕骑自行车 SVG 动画大图">
+      <div class="svg-modal-placeholder" id="svgModalPlaceholder" style="display:none"></div>
+      <button type="button" class="svg-nav next" id="svgNext" onclick="pelicanStep(1)" aria-label="下一张">›</button>
+    </div>
+    <div class="svg-modal-info" id="svgModalInfo"></div>
   </div>
 </div>
 
@@ -540,6 +629,7 @@ body {
   let snapshot = null;
   let refreshTimer = null;
   let expandedCards = {};
+  let lastSignature = '';
 
   // Theme detection from parent frame
   function detectTheme() {
@@ -598,6 +688,14 @@ body {
     } catch(e) { return iso; }
   }
 
+  function formatTimeShort(iso) {
+    if (!iso) return '—';
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    } catch(e) { return iso; }
+  }
+
   function formatTimeFull(iso) {
     if (!iso) return '—';
     try {
@@ -622,6 +720,10 @@ body {
     const d = document.createElement('div');
     d.textContent = s;
     return d.innerHTML;
+  }
+
+  function escAttr(s) {
+    return escHtml(s).replace(/"/g, '&quot;');
   }
 
   function sumField(models, key) {
@@ -751,31 +853,109 @@ body {
     return '— 未完成';
   }
 
-  function renderExtraTests(tests, model, groupId) {
-    if (!tests || tests.length === 0) return '';
-    const cards = tests.map(t => {
-      const state = ['pass','fail','info','error'].includes(t.state) ? t.state : 'unknown';
-      let body = '';
-      if (t.key === 'candy') {
-        body = `<div class="candy-answer"><strong class="${state}">${escHtml(t.answer || '—')}</strong><span>预期答案 ${escHtml(t.expected_answer || '21')}</span></div>`;
-      } else if (t.key === 'pelican') {
-        body = t.svg
-          ? `<button type="button" class="pelican-preview" onclick="openSVGModal('${escHtml(groupId)}','${escHtml(model)}','pelican')" aria-label="放大鹈鹕图"><img data-svg-group="${escHtml(groupId)}" data-svg-model="${escHtml(model)}" data-svg-key="pelican" alt="鹈鹕骑自行车 SVG 动画预览"><span class="zoom-label">点击放大</span></button>`
-          : '<div class="pelican-error">本次没有可展示的完整 SVG</div>';
-      }
-      const output = t.output ? `<div style="margin-top:8px">回答摘要</div><pre>${escHtml(t.output)}</pre>` : '';
-      const heldTag = t.held
-        ? '<span class="extra-held">⏸ 已暂停该账号调度</span>'
-        : '<span>仅展示 · 不停调</span>';
-      return `<article class="extra-card">
-        <div class="extra-card-head"><span class="extra-card-icon">${t.key === 'candy' ? '🍬' : '🦢'}</span><span class="extra-card-title">${escHtml(t.label || (t.key === 'candy' ? '糖果题' : '鹈鹕图'))}</span><span class="extra-card-badge ${state}">${extraStateLabel(t)}</span></div>
-        ${body}
-        <div class="extra-card-summary">${escHtml(t.summary || '')}</div>
-        <div class="extra-card-meta"><span>${formatTimeFull(t.finished_at)}</span>${t.duration_ms ? `<span>${formatMs(t.duration_ms)}</span>` : ''}${t.output_tokens ? `<span>输出 ${t.output_tokens} tokens</span>` : ''}${t.attempts > 1 ? `<span>请求 ${t.attempts} 次</span>` : ''}${heldTag}</div>
-        <details class="extra-details"><summary>题目与说明</summary><pre>${escHtml(t.key === 'candy' ? CANDY_QUESTION : PELICAN_QUESTION)}</pre>${output}${t.detail ? `<pre>${escHtml(t.detail)}</pre>` : ''}</details>
-      </article>`;
+  // 扩展测试：糖果题（每行一次记录）与鹈鹕图（缩略图按需加载）。
+  // 新快照用 extra_history（窗口内全部轮次，最新在前，SVG 不内联）；
+  // 旧快照回退到 extra_tests（只有最近一次，SVG 内联）。
+  const CANDY_PREVIEW_COUNT = 6;
+  const PELICAN_PREVIEW_COUNT = 4;
+  let expandedExtras = {};
+  let modalState = null;
+
+  function extraStateClass(state) {
+    return ['pass', 'fail', 'info', 'error'].includes(state) ? state : 'unknown';
+  }
+
+  function extraMetaText(t) {
+    const parts = [];
+    if (t.output_tokens) parts.push(t.output_tokens + ' tokens');
+    if (t.duration_ms) parts.push(t.duration_ms >= 1000 ? Math.round(t.duration_ms / 1000) + 's' : t.duration_ms + 'ms');
+    if (t.attempts > 1) parts.push('请求 ' + t.attempts + ' 次');
+    return parts.join(' · ');
+  }
+
+  function extraRounds(report) {
+    const history = Array.isArray(report.extra_history) ? report.extra_history : [];
+    const list = history.length > 0
+      ? history
+      : (report.extra_tests || []).map(t => Object.assign({}, t, { svg_url: t.svg ? svgDataURL(t.svg) : '' }));
+    return list.filter(t => t && (t.key === 'candy' || t.key === 'pelican'));
+  }
+
+  function moreButton(key, total, expanded, previewCount) {
+    if (total <= previewCount) return '';
+    return `<button type="button" class="more-btn" data-extra-toggle="${escAttr(key)}">${expanded ? '收起' : '查看全部 ' + total + ' 次'}</button>`;
+  }
+
+  function renderCandyList(rounds, groupId, model) {
+    const key = groupId + ':' + model + ':candy';
+    const expanded = !!expandedExtras[key];
+    const shown = expanded ? rounds : rounds.slice(0, CANDY_PREVIEW_COUNT);
+    const rows = shown.map(t => {
+      const state = extraStateClass(t.state);
+      const meta = extraMetaText(t);
+      const output = t.output ? `<pre class="candy-output">${escHtml(t.output)}</pre>` : '';
+      const detail = t.detail ? `<div class="candy-detail">${escHtml(t.detail)}</div>` : '';
+      const held = t.held ? '<div class="extra-held">⏸ 已暂停该账号调度</div>' : '';
+      return `<details class="candy-row">
+        <summary>
+          <span class="c-time">${escHtml(formatTime(t.finished_at))}</span>
+          <span class="c-answer ${state}">${escHtml(t.answer || '—')}</span>
+          <span class="c-badge ${state}">${escHtml(extraStateLabel(t))}</span>
+          ${meta ? `<span class="c-meta">${escHtml(meta)}</span>` : ''}
+        </summary>
+        <div class="candy-body">${output}${detail}${held}</div>
+      </details>`;
     }).join('');
-    return `<section class="extra-tests"><div class="extra-tests-title"><strong>扩展测试</strong><span>每小时每个型号抽测 1 个近期活跃账号 · 答案与绘图仅展示；连续 3 次请求失败且账号无法响应时暂停调度</span></div><div class="extra-grid">${cards}</div></section>`;
+    return `<div class="candy-list">${rows}</div>${moreButton(key, rounds.length, expanded, CANDY_PREVIEW_COUNT)}`;
+  }
+
+  function renderPelicanStrip(rounds, groupId, model) {
+    const key = groupId + ':' + model + ':pelican';
+    const expanded = !!expandedExtras[key];
+    const shown = expanded ? rounds : rounds.slice(0, PELICAN_PREVIEW_COUNT);
+    const cells = shown.map(t => {
+      const time = formatTimeShort(t.finished_at);
+      const tip = escAttr(formatTimeFull(t.finished_at) + (t.summary ? ' · ' + t.summary : ''));
+      if (t.svg_url) {
+        return `<button type="button" class="pelican-thumb" data-pelican-open="${escAttr(groupId + '|' + model + '|' + (t.finished_at || ''))}" title="${tip}" aria-label="查看 ${escAttr(time)} 的鹈鹕图">
+          <img loading="lazy" decoding="async" src="${escAttr(t.svg_url)}" alt="鹈鹕骑自行车 SVG 动画（${escAttr(time)}）">
+          <span class="t-time">${escHtml(time)}</span>
+        </button>`;
+      }
+      const note = t.state === 'error' ? '检测失败' : '未生成';
+      return `<div class="pelican-thumb empty" title="${tip}"><span class="t-empty">${note}</span><span class="t-time">${escHtml(time)}</span></div>`;
+    }).join('');
+    return `<div class="pelican-strip">${cells}</div>${moreButton(key, rounds.length, expanded, PELICAN_PREVIEW_COUNT)}`;
+  }
+
+  function renderExtraTests(report, model, groupId, windowHours) {
+    const rounds = extraRounds(report);
+    if (rounds.length === 0) return '';
+    const candy = rounds.filter(t => t.key === 'candy');
+    const pelican = rounds.filter(t => t.key === 'pelican');
+    const withImage = pelican.filter(t => t.svg_url).length;
+    const blocks = [];
+    if (candy.length > 0) {
+      blocks.push(`<div class="extra-block">
+        <div class="extra-block-head"><span class="extra-card-icon">🍬</span><span class="extra-card-title">糖果题</span><span class="extra-block-note">${candy.length} 次 · 预期答案 21 · 点开看输出摘要</span></div>
+        ${renderCandyList(candy, groupId, model)}
+      </div>`);
+    }
+    if (pelican.length > 0) {
+      blocks.push(`<div class="extra-block">
+        <div class="extra-block-head"><span class="extra-card-icon">🦢</span><span class="extra-card-title">鹈鹕图</span><span class="extra-block-note">${pelican.length} 次 · ${withImage} 张有图 · 点击放大</span></div>
+        ${renderPelicanStrip(pelican, groupId, model)}
+      </div>`);
+    }
+    return `<section class="extra-tests">
+      <div class="extra-tests-title"><strong>扩展测试</strong><span>近 ${windowHours} 小时 · 仅展示，不影响账号调度</span></div>
+      ${blocks.join('')}
+      <details class="extra-details"><summary>题目与说明</summary>
+        <pre>${escHtml(CANDY_QUESTION)}</pre>
+        <pre>${escHtml(PELICAN_QUESTION)}</pre>
+        <div class="extra-note">每小时每个型号抽测 1 个近期活跃账号；图片按需加载，点开大图后可用 ←/→ 切换。</div>
+      </details>
+    </section>`;
   }
 
   function snapshotGroups() {
@@ -783,12 +963,6 @@ body {
     if (Array.isArray(snapshot.groups) && snapshot.groups.length > 0) return snapshot.groups;
     // 兼容旧快照：只有固定板块
     return [{ id: 0, name: 'OpenAI', platform: 'openai', fixed: true, models: snapshot.models || [], history: snapshot.history || {} }];
-  }
-
-  function findExtraTest(groupId, model, key) {
-    const group = snapshotGroups().find(item => String(item.id) === String(groupId));
-    const report = group && (group.models || []).find(item => item.model === model);
-    return report && (report.extra_tests || []).find(item => item.key === key) || null;
   }
 
   function svgDataURL(svg) {
@@ -800,31 +974,131 @@ body {
     return 'data:image/svg+xml;base64,' + btoa(binary);
   }
 
-  function hydrateExtraImages(container) {
-    container.querySelectorAll('img[data-svg-model]').forEach(img => {
-      const test = findExtraTest(img.dataset.svgGroup, img.dataset.svgModel, img.dataset.svgKey);
-      if (test && test.svg) img.src = svgDataURL(test.svg);
+  function pelicanRoundsFor(groupId, model) {
+    const group = snapshotGroups().find(item => String(item.id) === String(groupId));
+    const report = group && (group.models || []).find(item => item.model === model);
+    return report ? extraRounds(report).filter(t => t.key === 'pelican') : [];
+  }
+
+  function renderPelicanModal() {
+    if (!modalState) return;
+    const rounds = pelicanRoundsFor(modalState.groupId, modalState.model);
+    let index = rounds.findIndex(t => String(t.finished_at) === String(modalState.finishedAt));
+    if (index < 0 && rounds.length > 0) index = 0; // 该轮已滑出窗口：退回最新一轮
+    if (index < 0) { window.closePelicanModal(); return; }
+    const t = rounds[index];
+    modalState.finishedAt = t.finished_at;
+
+    const img = document.getElementById('svgModalImage');
+    const placeholder = document.getElementById('svgModalPlaceholder');
+    const download = document.getElementById('svgDownload');
+    if (t.svg_url) {
+      placeholder.style.display = 'none';
+      img.style.display = '';
+      if (img.dataset.src !== t.svg_url) { img.dataset.src = t.svg_url; img.src = t.svg_url; }
+      download.href = t.svg_url;
+      download.download = modalState.model + '-pelican-' + String(t.finished_at || '').replace(/[:+]/g, '-') + '.svg';
+      download.style.display = '';
+    } else {
+      img.style.display = 'none';
+      img.removeAttribute('src');
+      img.dataset.src = '';
+      placeholder.style.display = 'grid';
+      placeholder.textContent = t.state === 'error' ? '本次检测失败，没有图片' : '本次没有生成完整 SVG';
+      download.style.display = 'none';
+    }
+    document.getElementById('svgModalTitle').textContent = modalState.model + ' · 鹈鹕图 ' + (index + 1) + ' / ' + rounds.length;
+    document.getElementById('svgModalInfo').textContent = [formatTimeFull(t.finished_at), extraMetaText(t), t.summary].filter(Boolean).join(' · ');
+    document.getElementById('svgPrev').disabled = index <= 0;
+    document.getElementById('svgNext').disabled = index >= rounds.length - 1;
+    // 预加载相邻图片，切换时无需等待。
+    [index - 1, index + 1].forEach(i => {
+      const near = rounds[i];
+      if (near && near.svg_url) { const pre = new Image(); pre.src = near.svg_url; }
     });
   }
 
-  window.openSVGModal = function(groupId, model, key) {
-    const test = findExtraTest(groupId, model, key);
-    if (!test || !test.svg) return;
-    const url = svgDataURL(test.svg);
-    document.getElementById('svgModalImage').src = url;
-    document.getElementById('svgDownload').href = url;
-    document.getElementById('svgDownload').download = model + '-pelican.svg';
-    document.getElementById('svgModalTitle').textContent = model + ' · 鹈鹕图（用户自行判断）';
+  window.openPelicanModal = function(groupId, model, finishedAt) {
+    modalState = { groupId: groupId, model: model, finishedAt: finishedAt };
     document.getElementById('svgModal').classList.add('open');
+    renderPelicanModal();
   };
 
-  window.closeSVGModal = function() {
+  window.closePelicanModal = function(event) {
+    if (event && event.target !== event.currentTarget) return;
+    modalState = null;
+    const img = document.getElementById('svgModalImage');
+    img.removeAttribute('src');
+    img.dataset.src = '';
     document.getElementById('svgModal').classList.remove('open');
   };
 
+  window.pelicanStep = function(delta) {
+    if (!modalState) return;
+    const rounds = pelicanRoundsFor(modalState.groupId, modalState.model);
+    const index = rounds.findIndex(t => String(t.finished_at) === String(modalState.finishedAt));
+    const next = rounds[index + delta];
+    if (!next) return;
+    modalState.finishedAt = next.finished_at;
+    renderPelicanModal();
+  };
+
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') window.closeSVGModal();
+    if (!modalState) return;
+    if (event.key === 'Escape') window.closePelicanModal();
+    else if (event.key === 'ArrowLeft') window.pelicanStep(-1);
+    else if (event.key === 'ArrowRight') window.pelicanStep(1);
   });
+
+  function attachExtraHandlers(container) {
+    container.querySelectorAll('[data-extra-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.extraToggle;
+        expandedExtras[key] = !expandedExtras[key];
+        renderModels();
+      });
+    });
+    container.querySelectorAll('[data-pelican-open]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const parts = btn.dataset.pelicanOpen.split('|');
+        window.openPelicanModal(parts[0], parts[1], parts.slice(2).join('|'));
+      });
+    });
+    container.querySelectorAll('.pelican-thumb img').forEach(img => {
+      img.addEventListener('error', () => {
+        const cell = img.closest('.pelican-thumb');
+        if (!cell) return;
+        cell.classList.add('expired');
+        cell.removeAttribute('data-pelican-open');
+        cell.disabled = true;
+        img.remove();
+        const note = document.createElement('span');
+        note.className = 't-empty';
+        note.textContent = '已过期';
+        cell.insertBefore(note, cell.firstChild);
+      });
+    });
+  }
+
+  function attachTooltips(container) {
+    container.querySelectorAll('.tick').forEach(tick => {
+      tick.addEventListener('mouseenter', showTooltip);
+      tick.addEventListener('mouseleave', hideTooltip);
+      tick.addEventListener('touchstart', showTooltip, { passive: true });
+    });
+  }
+
+  function updateScrollButtons() {
+    const row = document.getElementById('modelsContainer');
+    const toolbar = document.getElementById('groupsToolbar');
+    const overflow = row.scrollWidth > row.clientWidth + 4;
+    toolbar.style.display = overflow ? 'flex' : 'none';
+    if (!overflow) return;
+    const groups = snapshotGroups().filter(g => g.models && g.models.length > 0);
+    document.getElementById('groupsCount').textContent = '共 ' + groups.length + ' 个分组 · 可左右滚动';
+    document.getElementById('scrollLeftBtn').disabled = row.scrollLeft <= 2;
+    document.getElementById('scrollRightBtn').disabled = row.scrollLeft + row.clientWidth >= row.scrollWidth - 2;
+  }
 
   function originText(origin) {
     if (origin === 'active') return '实时流量触发';
@@ -851,7 +1125,7 @@ body {
           <span class="verdict-badge none"><span class="badge-dot"></span>暂无指纹检测记录</span>
         </div>
         <div class="card-sub"><span class="item">近 ${windowHours} 小时没有该型号的指纹检测记录</span></div>
-        ${renderExtraTests(m.extra_tests, m.model, groupId)}
+        ${renderExtraTests(m, m.model, groupId, windowHours)}
       </div>`;
     }
 
@@ -902,7 +1176,7 @@ body {
         <span style="margin-left:auto">完成于 ${formatTime(m.finished_at)}</span>
       </div>
       ${renderTimeline(m.model, history, windowHours)}
-      ${renderExtraTests(m.extra_tests, m.model, groupId)}
+      ${renderExtraTests(m, m.model, groupId, windowHours)}
       <div class="report-toggle ${isOpen ? 'open' : ''}" onclick="toggleReport('${escHtml(groupId)}','${escHtml(m.model)}')">
         <span>${isOpen ? '收起' : '展开'}鉴定报告</span>
         <span class="arrow">▼</span>
@@ -924,39 +1198,48 @@ body {
       ? '固定检测 · 指纹不符自动停调并复检'
       : '有人请求时才检测 · 仅展示 · 不停调' + (group.last_request_at ? ' · 最近请求 ' + formatTime(group.last_request_at) : '');
     const cards = models.map(m => renderModelCard(m, group.history || {}, windowHours, group)).join('');
-    return `<section class="group-section ${fixed ? 'fixed' : 'other'}">
+    return `<section class="group-section ${fixed ? 'fixed' : 'other'}" data-group-id="${escAttr(group.id)}">
       <div class="group-head">
         <div class="group-title"><span class="group-icon">${fixed ? '🛡️' : '📡'}</span><span>${escHtml(group.name || (fixed ? 'OpenAI' : '分组'))}</span></div>
         <div class="group-meta">${meta}</div>
       </div>
-      ${fixed ? renderGroupSummary(models) : ''}
-      ${renderLegend(models)}
+      ${fixed ? renderGroupSummary(models) + renderLegend(models) : ''}
       ${cards}
     </section>`;
   }
 
   function renderModels() {
-    const container = document.getElementById('modelsContainer');
+    const row = document.getElementById('modelsContainer');
     const emptyState = document.getElementById('emptyState');
     const groups = snapshotGroups();
 
-    if (groups.length === 0 || groups.every(g => !g.models || g.models.length === 0)) {
-      container.innerHTML = '';
+    if (!snapshot || groups.length === 0 || groups.every(g => !g.models || g.models.length === 0)) {
+      row.innerHTML = '';
+      row.style.display = 'none';
       emptyState.style.display = 'block';
+      updateScrollButtons();
       return;
     }
 
     emptyState.style.display = 'none';
+    row.style.display = '';
     const windowHours = snapshot.window_hours || 12;
-    container.innerHTML = groups.map(g => renderGroupSection(g, windowHours)).join('');
-    hydrateExtraImages(container);
 
-    // Attach tooltip events
-    container.querySelectorAll('.tick').forEach(tick => {
-      tick.addEventListener('mouseenter', showTooltip);
-      tick.addEventListener('mouseleave', hideTooltip);
-      tick.addEventListener('touchstart', showTooltip, { passive: true });
+    // 整页重渲染时保留每列的滚动位置，避免用户正在看的内容跳回顶部。
+    const scrollTops = {};
+    row.querySelectorAll('.group-section').forEach(sec => { scrollTops[sec.dataset.groupId] = sec.scrollTop; });
+    const scrollLeft = row.scrollLeft;
+
+    row.innerHTML = groups.map(g => renderGroupSection(g, windowHours)).join('');
+
+    row.scrollLeft = scrollLeft;
+    row.querySelectorAll('.group-section').forEach(sec => {
+      const top = scrollTops[sec.dataset.groupId];
+      if (top) sec.scrollTop = top;
     });
+    attachExtraHandlers(row);
+    attachTooltips(row);
+    updateScrollButtons();
   }
 
   // Tooltip
@@ -1013,6 +1296,8 @@ body {
       if (json.code === 0 && json.data) {
         if (json.data.available === false) {
           snapshot = null;
+          lastSignature = '';
+          renderModels();
           document.getElementById('lastUpdate').textContent = '';
           document.getElementById('intervalInfo').textContent = '';
         } else {
@@ -1025,6 +1310,12 @@ body {
           if (snapshot.fpd_version) {
             document.getElementById('fpdVersion').textContent = '检测库版本: fpd ' + snapshot.fpd_version;
           }
+          // 数据没变就不重渲染：正在看的列表和已加载的图片保持原样。
+          const signature = JSON.stringify(snapshot);
+          if (signature !== lastSignature) {
+            lastSignature = signature;
+            renderModels();
+          }
         }
         dot.className = 'dot';
         text.textContent = '运行中';
@@ -1036,10 +1327,18 @@ body {
       dot.style.background = 'var(--red)';
       text.textContent = '获取数据失败';
       console.error('Failed to load model integrity data:', e);
+      if (!snapshot) renderModels();
     }
-
-    renderModels();
   }
+
+  // 分组列的左右滚动
+  const groupsRow = document.getElementById('modelsContainer');
+  document.getElementById('scrollLeftBtn').addEventListener('click', () => groupsRow.scrollBy({ left: -440, behavior: 'smooth' }));
+  document.getElementById('scrollRightBtn').addEventListener('click', () => groupsRow.scrollBy({ left: 440, behavior: 'smooth' }));
+  groupsRow.addEventListener('scroll', updateScrollButtons, { passive: true });
+  window.addEventListener('resize', updateScrollButtons);
+  // 顶部"立即刷新"按钮通过内联 onclick 调用，需要挂到 window 上。
+  window.loadData = loadData;
 
   // Initial load
   loadData();

@@ -513,3 +513,58 @@ node --check /tmp/mi-check.js
 
 - 公开快照（00:40:41）：固定板块 + 21 + 28，各分组糖果题通过、鹈鹕图均有 SVG。
 - 成本提示：MiniMax 鹈鹕图单次约 4 万 token；分组测试每「分组 × 型号」每小时最多一次。
+
+
+## 21. 分组并排布局 + 糖果题/鹈鹕图 12 小时历史（2026-12-21 09:3x–11:2x）
+
+### 21.1 用户需求
+
+1. 页面按分组并排显示，不用往下滚才能看到其他分组。
+2. 糖果题与鹈鹕图的答案保留 12 小时，用户可以回看这 12 小时的结果；内容多时异步渲染，鹈鹕图做分页或类似处理（先分析最优方式）。
+3. 用户确认的三项选择：横向单行 + 左右滚动；鹈鹕图用缩略图胶片条 + 大图切换；糖果题保留答案 + 结果 + 输出末尾 400 字。
+
+### 21.2 分析结论（实测数据）
+
+- 最近 12 小时：糖果题 42 次、鹈鹕图 42 次（36 张成功）；SVG 单张 7–32 KB，中位约 10 KB，合计 561 KB；当时公开快照 172 KB（5 张内联 SVG 约 75 KB）。
+- 12 小时全部内联会让单次页面加载涨到 0.7 MB+、脚本每 10 分钟经 SSH 推 0.7 MB，分组多时（上限 20 组 × 8 型号）会到几十 MB。
+- 结论：快照只放元数据，鹈鹕图 SVG 单独存 Redis，页面按需加载；每个「分组 × 型号」每小时最多 1 张，12 小时最多 12 张，不需要服务端分页。
+
+### 21.3 后端（`model-integrity/v1` 扩展）
+
+- `ModelIntegrityExtraRound` + 型号报告的 `extra_history`（窗口内全部轮次，最新在前，最多 48 条/型号）；字段与 `extra_tests` 相同，另加 `svg_bytes`、`svg_url`；`svg_url` 必须是站内固定前缀 `/api/v1/public/model-integrity/pelican/<id>.svg`，否则丢弃；糖果题输出按 1200 字节（约 400 汉字）截断；历史里不存 SVG 正文。
+- 新增公开接口 `GET /api/v1/public/model-integrity/pelican/:id`（id 为 16–64 位小写十六进制，查询时统一转小写）：返回 `image/svg+xml`，响应头 `Cache-Control: public, max-age=3600`、`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox`、`Content-Disposition: inline`。写入与读取都再跑一次 `validatePublicSVG`；不存在、已过期、内容被篡改统一 404。
+- Redis：`model_integrity:artifact:<id>`，TTL 13 小时；上报请求体新增 `artifacts[]`（`id` / `kind=pelican_svg` / `content`），单次最多 64 张，先写图片再写快照；单张写失败只记日志。内部上报请求体上限 16 MB。
+- 兼容：旧页面继续用 `extra_tests`（最近一次，可带内联 SVG）；旧后端会忽略 `extra_history` 与 `artifacts`。
+- 测试：`TestNormalizeExtraHistoryKeepsMetadataAndSafeURL`、`TestNormalizeExtraHistoryCapsRounds`、`TestReportSnapshotStoresArtifacts`、`TestGetPublicArtifactRejectsUnsafeOrMissing`（miniredis 验证 TTL 13 小时）。
+
+### 21.4 页面
+
+- 分组改为横向列（flex）：每列一个分组、列内独立纵向滚动、列头吸顶；固定 OpenAI 分组列更宽（basis 460px，其他 340px）；列数超出时左右滚动，顶部出现「共 N 个分组 · 可左右滚动」与左右箭头按钮；图例只在固定分组显示。
+- 扩展测试区：糖果题每行一次记录（时间 / 答案 / 结果 / tokens / 耗时，点开看输出摘要），默认最近 6 条；鹈鹕图缩略图胶片条（`loading="lazy"`，默认最近 4 张，未生成的轮次显示占位），「查看全部 N 次」按需展开；点缩略图进大图查看器，一次只渲染 1 张，←/→ 或按钮切换，可下载；图片 404 时显示「已过期」。
+- 数据没变时不重渲染（60 秒自动刷新不会打断正在看的列表，也不会重新加载图片）；重渲染时保留每列滚动位置与展开状态。
+- 修掉一个原有小问题：顶部「立即刷新」按钮的内联 `onclick` 之前找不到 `loadData`（函数在 IIFE 里），已挂到 `window`。
+
+### 21.5 检测脚本（`/opt/sub2api-degrade-check/check.py`）
+
+- 公开状态 `extras[型号][candy|pelican]` 由「最近一次」改为轮次列表（最新在前，最多 24 轮），不保存 SVG 正文；旧的单 dict 状态自动迁移（内联 SVG 落盘成 artifact）。
+- 鹈鹕图 id = `sha1(分组|型号|题目|完成时间)` 前 32 位；SVG 存 `reports/artifacts/<id>.svg`（12 小时清理）；`reports/pushed-artifacts.json` 记录已成功推送的 id，每次上报只带未推送的图片。
+- 糖果题公开输出由末尾 800 字改为末尾 400 字（`PUBLIC_CANDY_OUTPUT_CHARS`）。
+- 备份：`/tmp/check.py.bak-20261221-12h`（改动前）。
+
+### 21.6 实测与验证
+
+- 本地端到端（临时 PG 18 + Redis 8）：上报含 2 张合法图 + 1 张含 `<script>` + 1 个非法 id + 1 个错误 kind → 只有 2 张入库；公开快照历史无 `svg`、外链 `svg_url` 被丢弃、糖果题输出 600 字截到 400；图片接口 200 且响应头正确；大写 id 归一化；不存在/被篡改 404；TTL 46800 秒；错误 token 403。
+- 页面：jsdom 回归（新快照 / 旧快照回退 / 无数据、展开、大图切换、过期占位、数据不变不重渲染）+ 无头 Chromium 截图（4–5 个分组并排、懒加载）。
+- 生产（11:16 快照，297 KB）：5 个分组（固定 + 21 / 23 / 26 / 28），固定型号各 24 轮（12 糖果 + 12 鹈鹕，12 张都有图）；抽查 6 个图片地址全部 200；快照内除 SVG 命名空间外没有任何 http(s) 地址，无账号/密钥字段。
+
+### 21.7 部署
+
+- 镜像：`xj4007/sub2api:dev-main-0ccc61b72-12h-20261221T021806Z`，Digest `sha256:18b16311cfddee462b829beacc335e322187caa7cde0e085afaa8cea4a3923d8`（从 HEAD `0ccc61b72` 的干净 worktree + 本次 6 个文件构建，不含工作区里其他未提交的改动）。
+- 五台逐台备份 → 拉取 → 写新 Digest override → 只重建 `sub2api` → 核对：全部 `running/healthy`、重启 0、`/health` 200。backup：`20261221T030108Z / 030119Z / 030151Z / 030208Z / 030227Z`。
+- 前一版（回滚用）：`xj4007/sub2api@sha256:066579feb490031c0a5c858661c119820b84d77e549507000bc179e5fb3d91ef`。
+
+### 21.8 过程中的两次失误（如实记录）
+
+1. 部署脚本把完整镜像引用又拼了一次仓库名（`xj4007/sub2api:xj4007/sub2api:...`），前两轮五台都 `PULL_FAILED`。因为脚本设计成「拉取成功后才写 override」，五台没有被改动、仍在跑旧镜像；修正后第三轮全部成功。
+2. 一次性回填脚本在持有 `public_state_lock` 的 `with` 块里又调用了会自己取同一把锁的 `report_public_snapshot`，自己等自己，把 11:05 的定时主任务也堵在锁上约 11 分钟（11:03–11:16）。发现后终止回填进程，主任务随即继续并于 11:16 推送成功（41 张图片），没有丢检测数据；回填脚本已改为锁外上报。
+3. 10:56 那轮上报发生在后端更新前，旧后端忽略了 `artifacts`，但脚本已把 10 个 id 记为「已推送」；已清空 `pushed-artifacts.json` 让它们重新推送。

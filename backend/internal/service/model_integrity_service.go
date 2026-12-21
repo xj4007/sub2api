@@ -37,7 +37,19 @@ const (
 	modelIntegrityDefaultTTLSeconds = 8 * 24 * 3600 // 8 天，覆盖"每周清理一次"
 	modelIntegrityReadTimeout       = 300 * time.Millisecond
 	modelIntegrityWriteTimeout      = 500 * time.Millisecond
+
+	// 鹈鹕图 SVG 单独存 Redis（不进快照），页面按需加载。
+	modelIntegrityArtifactRedisPrefix  = "model_integrity:artifact:"
+	modelIntegrityArtifactTTLSeconds   = 13 * 3600 // 12 小时展示窗口 + 1 小时余量
+	modelIntegrityArtifactReadTimeout  = time.Second
+	modelIntegrityArtifactWriteTimeout = 2 * time.Second
+	// 单次上报最多携带的 SVG 数量与快照内每个型号最多保留的扩展测试轮次。
+	modelIntegrityMaxArtifactsPerReport = 64
+	modelIntegrityMaxExtraHistory       = 48
 )
+
+// 公开的鹈鹕图地址前缀（页面用 <img> 按需加载）。
+const ModelIntegrityPelicanURLPrefix = "/api/v1/public/model-integrity/pelican/"
 
 // 公开判定口径。
 const (
@@ -59,6 +71,9 @@ const (
 
 // ErrModelIntegrityUnauthorized 表示内部上报 token 校验失败。
 var ErrModelIntegrityUnauthorized = errors.New("model integrity unauthorized")
+
+// ErrModelIntegrityArtifactNotFound 表示鹈鹕图不存在、已过期或未通过安全校验。
+var ErrModelIntegrityArtifactNotFound = errors.New("model integrity artifact not found")
 
 // ModelIntegrityCandidate 是候选型号排名项（公开）。
 type ModelIntegrityCandidate struct {
@@ -109,34 +124,64 @@ type ModelIntegrityExtraTest struct {
 	Held           bool   `json:"held,omitempty"`     // 连续失败且账号不可达时已暂停该账号调度
 }
 
+// ModelIntegrityExtraRound 是公开窗口内一次扩展测试（糖果题 / 鹈鹕图）的历史记录。
+//
+// 只保存元数据，不内联 SVG：鹈鹕图单独存 Redis，页面通过 SVGURL 按需加载，
+// 这样快照体积与图片大小、轮次数量无关。
+type ModelIntegrityExtraRound struct {
+	Key            string `json:"key"`                       // candy | pelican
+	State          string `json:"state"`                     // pass | fail | info | error | unknown
+	Summary        string `json:"summary"`                   // 一句话结果
+	Detail         string `json:"detail,omitempty"`          // 补充说明（不含敏感信息）
+	Answer         string `json:"answer,omitempty"`          // 糖果题识别到的答案
+	ExpectedAnswer string `json:"expected_answer,omitempty"` // 糖果题期望答案 21
+	Output         string `json:"output,omitempty"`          // 糖果题末尾短摘要（最多 400 字）
+	FinishedAt     string `json:"finished_at,omitempty"`
+	DurationMs     int64  `json:"duration_ms,omitempty"`
+	OutputTokens   int    `json:"output_tokens,omitempty"`
+	Attempts       int    `json:"attempts,omitempty"`
+	Held           bool   `json:"held,omitempty"`
+	SVGBytes       int    `json:"svg_bytes,omitempty"` // 鹈鹕图 SVG 字节数（仅用于展示）
+	SVGURL         string `json:"svg_url,omitempty"`   // 鹈鹕图按需加载地址（仅站内相对路径）
+}
+
+// ModelIntegrityArtifact 是随快照一起上报的鹈鹕图 SVG。
+// ID 由脚本按「分组 × 型号 × 完成时间」生成，同一轮重复上报是幂等的。
+type ModelIntegrityArtifact struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`    // pelican_svg
+	Content string `json:"content"` // 已清洗的 SVG 文本，服务端会再校验一次
+}
+
 // ModelIntegrityModelReport 是单个型号的公开鉴定报告。
 type ModelIntegrityModelReport struct {
-	Model          string                    `json:"model"`          // 申报型号
-	Platform       string                    `json:"platform"`       // openai | ...（预留）
-	State          string                    `json:"state"`          // pass | fail | unknown | error
-	Verdict        string                    `json:"verdict"`        // expected | known_degraded | other_model | inconclusive | error
-	Headline       string                    `json:"headline"`       // 特征一致 / 特征不符 / 证据不足 / 检测失败
-	DeclaredModel  string                    `json:"declared_model"` // 申报型号（= Model，显式冗余便于前端）
-	TopModel       string                    `json:"top_model"`      // 识别首选
-	TopDisplayName string                    `json:"top_display_name,omitempty"`
-	TopFamily      string                    `json:"top_family,omitempty"`
-	Confidence     float64                   `json:"confidence"`       // 0~1
-	Calibrated     bool                      `json:"calibrated"`       // 该型号已校准
-	PoolSize       int                       `json:"pool_size"`        // 本次抽检账号池数量
-	PoolPass       int                       `json:"pool_pass"`        // 符合数量
-	PoolFail       int                       `json:"pool_fail"`        // 不符数量
-	PoolUnknown    int                       `json:"pool_unknown"`     // 证据不足数量
-	PoolError      int                       `json:"pool_error"`       // 检测失败数量
-	Held           bool                      `json:"held"`             // 是否存在被暂停调度的账号
-	Origin         string                    `json:"origin,omitempty"` // active=实时流量触发 | idle=定时抽检 | recheck=复检
-	UsedOutputs    int                       `json:"used_outputs"`     // 有效样本数
-	ExpectedOutput int                       `json:"expected_output"`  // 期望样本数
-	Candidates     []ModelIntegrityCandidate `json:"candidates,omitempty"`
-	Evidence       []ModelIntegrityEvidence  `json:"evidence,omitempty"`
-	Samples        []ModelIntegritySample    `json:"samples,omitempty"`
-	ExtraTests     []ModelIntegrityExtraTest `json:"extra_tests,omitempty"` // 预留
-	FinishedAt     string                    `json:"finished_at"`           // 最近一次检测完成时间（ISO8601）
-	FpdVersion     string                    `json:"fpd_version,omitempty"`
+	Model          string                     `json:"model"`          // 申报型号
+	Platform       string                     `json:"platform"`       // openai | ...（预留）
+	State          string                     `json:"state"`          // pass | fail | unknown | error
+	Verdict        string                     `json:"verdict"`        // expected | known_degraded | other_model | inconclusive | error
+	Headline       string                     `json:"headline"`       // 特征一致 / 特征不符 / 证据不足 / 检测失败
+	DeclaredModel  string                     `json:"declared_model"` // 申报型号（= Model，显式冗余便于前端）
+	TopModel       string                     `json:"top_model"`      // 识别首选
+	TopDisplayName string                     `json:"top_display_name,omitempty"`
+	TopFamily      string                     `json:"top_family,omitempty"`
+	Confidence     float64                    `json:"confidence"`       // 0~1
+	Calibrated     bool                       `json:"calibrated"`       // 该型号已校准
+	PoolSize       int                        `json:"pool_size"`        // 本次抽检账号池数量
+	PoolPass       int                        `json:"pool_pass"`        // 符合数量
+	PoolFail       int                        `json:"pool_fail"`        // 不符数量
+	PoolUnknown    int                        `json:"pool_unknown"`     // 证据不足数量
+	PoolError      int                        `json:"pool_error"`       // 检测失败数量
+	Held           bool                       `json:"held"`             // 是否存在被暂停调度的账号
+	Origin         string                     `json:"origin,omitempty"` // active=实时流量触发 | idle=定时抽检 | recheck=复检
+	UsedOutputs    int                        `json:"used_outputs"`     // 有效样本数
+	ExpectedOutput int                        `json:"expected_output"`  // 期望样本数
+	Candidates     []ModelIntegrityCandidate  `json:"candidates,omitempty"`
+	Evidence       []ModelIntegrityEvidence   `json:"evidence,omitempty"`
+	Samples        []ModelIntegritySample     `json:"samples,omitempty"`
+	ExtraTests     []ModelIntegrityExtraTest  `json:"extra_tests,omitempty"`   // 最近一次（兼容旧页面）
+	ExtraHistory   []ModelIntegrityExtraRound `json:"extra_history,omitempty"` // 窗口内全部轮次，最新在前
+	FinishedAt     string                     `json:"finished_at"`             // 最近一次检测完成时间（ISO8601）
+	FpdVersion     string                     `json:"fpd_version,omitempty"`
 	// 响应特征（仅记录，不参与判定）
 	MedianFirstByteMs int64 `json:"median_first_byte_ms,omitempty"`
 	MedianDurationMs  int64 `json:"median_duration_ms,omitempty"`
@@ -189,14 +234,17 @@ type ModelIntegritySnapshot struct {
 
 // ModelIntegrityReportRequest 是内部上报请求体。
 type ModelIntegrityReportRequest struct {
-	Token    string                 `json:"token"`
-	Snapshot ModelIntegritySnapshot `json:"snapshot"`
+	Token     string                   `json:"token"`
+	Snapshot  ModelIntegritySnapshot   `json:"snapshot"`
+	Artifacts []ModelIntegrityArtifact `json:"artifacts,omitempty"` // 本轮新增的鹈鹕图 SVG
 }
 
 // modelIntegrityStore 是 Redis 存储接口（便于测试替换）。
 type modelIntegrityStore interface {
 	GetModelIntegritySnapshot(ctx context.Context) (string, error)
 	SetModelIntegritySnapshot(ctx context.Context, value string, ttl time.Duration) error
+	GetModelIntegrityArtifact(ctx context.Context, id string) (string, error)
+	SetModelIntegrityArtifact(ctx context.Context, id, value string, ttl time.Duration) error
 }
 
 // ModelIntegrityService 提供快照的读写与校验。
@@ -210,6 +258,12 @@ func NewModelIntegrityService(store modelIntegrityStore) *ModelIntegrityService 
 }
 
 var modelIntegrityModelPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+// 鹈鹕图 ID：只允许小写十六进制（脚本用 sha1 截断生成），避免把任意内容当成 key。
+var modelIntegrityArtifactIDPattern = regexp.MustCompile(`^[a-f0-9]{16,64}$`)
+
+// 鹈鹕图地址：只允许站内固定前缀 + 合法 ID，防止把用户引到外部地址。
+var modelIntegrityArtifactURLPattern = regexp.MustCompile(`^/api/v1/public/model-integrity/pelican/[a-f0-9]{16,64}\.svg$`)
 
 // normalizeAndValidateSnapshot 做白名单重建 + 基本校验，返回可安全公开的快照。
 // 任何包含敏感字段的输入都会在重建时被丢弃（而不是报错），因为公开页宁可少显示也不能泄露。
@@ -461,6 +515,37 @@ func normalizeModelIntegrityReport(m ModelIntegrityModelReport) (ModelIntegrityM
 			Held:           t.Held,
 		})
 	}
+	// 扩展测试历史：只保留元数据，鹈鹕图地址必须是站内固定前缀。
+	for i, r := range m.ExtraHistory {
+		if i >= modelIntegrityMaxExtraHistory {
+			break
+		}
+		key := sanitizePublicToken(r.Key, 32)
+		if key != "candy" && key != "pelican" {
+			continue
+		}
+		round := ModelIntegrityExtraRound{
+			Key:            key,
+			State:          normalizeExtraTestState(r.State),
+			Summary:        sanitizePublicText(r.Summary, 256),
+			Detail:         sanitizePublicText(r.Detail, 512),
+			Answer:         sanitizePublicToken(r.Answer, 32),
+			ExpectedAnswer: sanitizePublicToken(r.ExpectedAnswer, 32),
+			Output:         sanitizePublicText(r.Output, 1200), // 约 400 个汉字，与 extra_tests 口径一致
+			FinishedAt:     sanitizePublicToken(r.FinishedAt, 64),
+			DurationMs:     clampNonNegative64(r.DurationMs),
+			OutputTokens:   clampNonNegative(r.OutputTokens),
+			Attempts:       clampNonNegative(r.Attempts),
+			Held:           r.Held,
+			SVGBytes:       clampNonNegative(r.SVGBytes),
+		}
+		if key == "pelican" {
+			if url := strings.TrimSpace(r.SVGURL); modelIntegrityArtifactURLPattern.MatchString(url) {
+				round.SVGURL = url
+			}
+		}
+		nm.ExtraHistory = append(nm.ExtraHistory, round)
+	}
 	return nm, true
 }
 
@@ -480,13 +565,65 @@ func (s *ModelIntegrityService) ReportSnapshot(ctx context.Context, req ModelInt
 	if err != nil {
 		return err
 	}
+	// 先写鹈鹕图再写快照：快照里引用的图片一定已经存在。
+	// 单张图片写失败只记日志（页面会显示"已过期"占位），不影响快照本身。
+	stored := 0
+	if len(req.Artifacts) > 0 {
+		artifactCtx, cancel := context.WithTimeout(ctx, modelIntegrityArtifactWriteTimeout)
+		for _, artifact := range req.Artifacts {
+			if stored >= modelIntegrityMaxArtifactsPerReport {
+				break
+			}
+			id := strings.ToLower(strings.TrimSpace(artifact.ID))
+			if !modelIntegrityArtifactIDPattern.MatchString(id) || strings.TrimSpace(artifact.Kind) != "pelican_svg" {
+				continue
+			}
+			svg := validatePublicSVG(artifact.Content)
+			if svg == "" {
+				continue
+			}
+			if err := s.store.SetModelIntegrityArtifact(artifactCtx, id, svg, modelIntegrityArtifactTTLSeconds*time.Second); err != nil {
+				slog.Warn("model_integrity_artifact_write_failed", "id", id, "error", err)
+				continue
+			}
+			stored++
+		}
+		cancel()
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, modelIntegrityWriteTimeout)
 	defer cancel()
 	if err := s.store.SetModelIntegritySnapshot(writeCtx, string(payload), modelIntegrityDefaultTTLSeconds*time.Second); err != nil {
 		return err
 	}
-	slog.Info("model_integrity_snapshot_updated", "models", len(normalized.Models), "pool", normalized.TotalPool, "pass", normalized.TotalPass)
+	slog.Info("model_integrity_snapshot_updated", "models", len(normalized.Models), "pool", normalized.TotalPool, "pass", normalized.TotalPass, "artifacts", stored)
 	return nil
+}
+
+// GetPublicArtifact 返回一张鹈鹕图 SVG（已通过白名单校验，可直接作为图片响应）。
+// ID 非法、不存在、已过期或内容被篡改时统一返回 ErrModelIntegrityArtifactNotFound。
+func (s *ModelIntegrityService) GetPublicArtifact(ctx context.Context, id string) (string, error) {
+	if s == nil || s.store == nil {
+		return "", errors.New("model integrity store unavailable")
+	}
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !modelIntegrityArtifactIDPattern.MatchString(id) {
+		return "", ErrModelIntegrityArtifactNotFound
+	}
+	readCtx, cancel := context.WithTimeout(ctx, modelIntegrityArtifactReadTimeout)
+	defer cancel()
+	raw, err := s.store.GetModelIntegrityArtifact(readCtx, id)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "", ErrModelIntegrityArtifactNotFound
+	}
+	// 读路径再校验一次：即使 Redis 里的内容被手工改过，也不会把危险 SVG 发出去。
+	svg := validatePublicSVG(raw)
+	if svg == "" {
+		return "", ErrModelIntegrityArtifactNotFound
+	}
+	return svg, nil
 }
 
 // GetPublicSnapshot 返回公开快照（已脱敏，可直接序列化给前端）。

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +13,8 @@ import (
 
 // memStore 是测试用的内存存储实现。
 type memStore struct {
-	value string
+	value     string
+	artifacts map[string]string
 }
 
 func (m *memStore) GetModelIntegritySnapshot(ctx context.Context) (string, error) {
@@ -20,6 +23,18 @@ func (m *memStore) GetModelIntegritySnapshot(ctx context.Context) (string, error
 
 func (m *memStore) SetModelIntegritySnapshot(ctx context.Context, value string, ttl time.Duration) error {
 	m.value = value
+	return nil
+}
+
+func (m *memStore) GetModelIntegrityArtifact(ctx context.Context, id string) (string, error) {
+	return m.artifacts[id], nil
+}
+
+func (m *memStore) SetModelIntegrityArtifact(ctx context.Context, id, value string, ttl time.Duration) error {
+	if m.artifacts == nil {
+		m.artifacts = map[string]string{}
+	}
+	m.artifacts[id] = value
 	return nil
 }
 
@@ -49,6 +64,18 @@ func (a *tempUnschedCacheAdapter) GetModelIntegritySnapshot(ctx context.Context)
 
 func (a *tempUnschedCacheAdapter) SetModelIntegritySnapshot(ctx context.Context, value string, ttl time.Duration) error {
 	return a.rdb.Set(ctx, "model_integrity:snapshot", value, ttl).Err()
+}
+
+func (a *tempUnschedCacheAdapter) GetModelIntegrityArtifact(ctx context.Context, id string) (string, error) {
+	val, err := a.rdb.Get(ctx, "model_integrity:artifact:"+id).Result()
+	if err == redis.Nil {
+		return "", nil
+	}
+	return val, err
+}
+
+func (a *tempUnschedCacheAdapter) SetModelIntegrityArtifact(ctx context.Context, id, value string, ttl time.Duration) error {
+	return a.rdb.Set(ctx, "model_integrity:artifact:"+id, value, ttl).Err()
 }
 
 func TestNormalizeSnapshotStripsSensitiveFields(t *testing.T) {
@@ -476,5 +503,126 @@ func TestNormalizeSnapshotGroups(t *testing.T) {
 	}
 	if _, err := normalizeAndValidateSnapshot(in); err == nil {
 		t.Fatal("expected error for too many groups")
+	}
+}
+
+func TestNormalizeExtraHistoryKeepsMetadataAndSafeURL(t *testing.T) {
+	longOutput := strings.Repeat("推", 600)
+	in := ModelIntegritySnapshot{
+		Schema: ModelIntegritySnapshotSchema,
+		Models: []ModelIntegrityModelReport{{
+			Model: "gpt-6.3-astra",
+			ExtraHistory: []ModelIntegrityExtraRound{
+				{Key: "pelican", State: "info", Summary: "已生成", FinishedAt: "2026-12-21T09:00:00+08:00", SVGBytes: 28032, SVGURL: "/api/v1/public/model-integrity/pelican/0123456789abcdef.svg", OutputTokens: 18000},
+				{Key: "candy", State: "pass", Answer: "21", Output: longOutput, FinishedAt: "2026-12-21T09:00:00+08:00"},
+				// 非法地址一律丢弃，页面按"未生成"处理。
+				{Key: "pelican", State: "info", SVGURL: "https://evil.example.com/x.svg"},
+				{Key: "pelican", State: "info", SVGURL: "/api/v1/public/model-integrity/pelican/../../secret.svg"},
+				{Key: "pelican", State: "info", SVGURL: "/api/v1/public/model-integrity/pelican/ABCDEF0123456789.svg"},
+				// 糖果题不允许带图片地址。
+				{Key: "candy", State: "pass", Answer: "21", SVGURL: "/api/v1/public/model-integrity/pelican/0123456789abcdef.svg"},
+				{Key: "prompt", State: "pass"},
+			},
+		}},
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	rounds := out.Models[0].ExtraHistory
+	if len(rounds) != 6 {
+		t.Fatalf("rounds = %d (%+v)", len(rounds), rounds)
+	}
+	if rounds[0].SVGURL != "/api/v1/public/model-integrity/pelican/0123456789abcdef.svg" || rounds[0].SVGBytes != 28032 {
+		t.Fatalf("pelican round = %+v", rounds[0])
+	}
+	// 清洗函数按字节截断（1200 字节 ≈ 400 个汉字）。
+	if len([]rune(rounds[1].Output)) != 400 || len(rounds[1].Output) != 1200 {
+		t.Fatalf("candy output runes=%d bytes=%d", len([]rune(rounds[1].Output)), len(rounds[1].Output))
+	}
+	for _, idx := range []int{2, 3, 4} {
+		if rounds[idx].SVGURL != "" {
+			t.Fatalf("round %d kept unsafe url %q", idx, rounds[idx].SVGURL)
+		}
+	}
+	if rounds[5].SVGURL != "" {
+		t.Fatalf("candy round kept svg url %q", rounds[5].SVGURL)
+	}
+}
+
+func TestNormalizeExtraHistoryCapsRounds(t *testing.T) {
+	rounds := make([]ModelIntegrityExtraRound, 80)
+	for i := range rounds {
+		rounds[i] = ModelIntegrityExtraRound{Key: "candy", State: "pass", Answer: "21"}
+	}
+	out, err := normalizeAndValidateSnapshot(ModelIntegritySnapshot{
+		Schema: ModelIntegritySnapshotSchema,
+		Models: []ModelIntegrityModelReport{{Model: "gpt-6.2-sol", ExtraHistory: rounds}},
+	})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(out.Models[0].ExtraHistory) != modelIntegrityMaxExtraHistory {
+		t.Fatalf("rounds = %d, want %d", len(out.Models[0].ExtraHistory), modelIntegrityMaxExtraHistory)
+	}
+}
+
+func TestReportSnapshotStoresArtifacts(t *testing.T) {
+	store, mr := newRedisStore(t)
+	defer mr.Close()
+	svc := NewModelIntegrityService(store)
+	safeSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0aa"/></svg>`
+	req := ModelIntegrityReportRequest{
+		Token:    "tok",
+		Snapshot: ModelIntegritySnapshot{Schema: ModelIntegritySnapshotSchema, Models: []ModelIntegrityModelReport{{Model: "gpt-6.3-astra", State: "pass"}}},
+		Artifacts: []ModelIntegrityArtifact{
+			{ID: "0123456789abcdef", Kind: "pelican_svg", Content: safeSVG},
+			{ID: "FEDCBA9876543210", Kind: "pelican_svg", Content: safeSVG}, // 大写 ID 会被规范化
+			{ID: "bad-id", Kind: "pelican_svg", Content: safeSVG},
+			{ID: "1111222233334444", Kind: "prompt", Content: safeSVG},
+			{ID: "5555666677778888", Kind: "pelican_svg", Content: `<svg><script>alert(1)</script></svg>`},
+		},
+	}
+	if err := svc.ReportSnapshot(context.Background(), req, "tok"); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	got, err := svc.GetPublicArtifact(context.Background(), "0123456789abcdef")
+	if err != nil || got != safeSVG {
+		t.Fatalf("artifact = %q err = %v", got, err)
+	}
+	if _, err := svc.GetPublicArtifact(context.Background(), "fedcba9876543210"); err != nil {
+		t.Fatalf("uppercase id not normalized: %v", err)
+	}
+	if ttl := mr.TTL("model_integrity:artifact:0123456789abcdef"); ttl <= 12*time.Hour || ttl > 13*time.Hour {
+		t.Fatalf("artifact ttl = %v", ttl)
+	}
+	for _, id := range []string{"bad-id", "1111222233334444", "5555666677778888"} {
+		if _, err := svc.GetPublicArtifact(context.Background(), id); !errors.Is(err, ErrModelIntegrityArtifactNotFound) {
+			t.Fatalf("id %s err = %v, want not found", id, err)
+		}
+	}
+	// 快照本身照常写入。
+	snap, err := svc.GetPublicSnapshot(context.Background())
+	if err != nil || snap == nil || len(snap.Models) != 1 {
+		t.Fatalf("snapshot = %+v err = %v", snap, err)
+	}
+}
+
+func TestGetPublicArtifactRejectsUnsafeOrMissing(t *testing.T) {
+	store := &memStore{artifacts: map[string]string{
+		"0123456789abcdef": `<svg><script>alert(1)</script></svg>`,
+		"fedcba9876543210": `<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>`,
+	}}
+	svc := NewModelIntegrityService(store)
+	if _, err := svc.GetPublicArtifact(context.Background(), "0123456789abcdef"); !errors.Is(err, ErrModelIntegrityArtifactNotFound) {
+		t.Fatalf("tampered artifact err = %v", err)
+	}
+	if _, err := svc.GetPublicArtifact(context.Background(), "fedcba9876543210"); err != nil {
+		t.Fatalf("safe artifact err = %v", err)
+	}
+	for _, id := range []string{"", "aaaa1111bbbb2222", "../../etc/passwd", "bad-id", strings.Repeat("a", 65)} {
+		if _, err := svc.GetPublicArtifact(context.Background(), id); !errors.Is(err, ErrModelIntegrityArtifactNotFound) {
+			t.Fatalf("id %q err = %v, want not found", id, err)
+		}
 	}
 }
