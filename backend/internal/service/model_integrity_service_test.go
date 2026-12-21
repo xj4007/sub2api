@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestNormalizeSnapshotStripsSensitiveFields(t *testing.T) {
 					{Key: "family", Label: "模型家族", State: "pass", Detail: "同属 GPT 家族"},
 				},
 				Samples: []ModelIntegritySample{
-					{Index: 1, State: "complete", ParsedCount: 302, ExpectedCount: 302, FirstByteMs: 1850, ResponseModel: "gpt-6.2-sol", Accepted: true},
+					{Index: 1, State: "complete", ParsedCount: 302, ExpectedCount: 302, FirstByteMs: 1850, Accepted: true},
 				},
 			},
 		},
@@ -624,5 +625,67 @@ func TestGetPublicArtifactRejectsUnsafeOrMissing(t *testing.T) {
 		if _, err := svc.GetPublicArtifact(context.Background(), id); !errors.Is(err, ErrModelIntegrityArtifactNotFound) {
 			t.Fatalf("id %q err = %v, want not found", id, err)
 		}
+	}
+}
+
+func TestNormalizeSnapshotDropsUpstreamEchoNames(t *testing.T) {
+	// 模拟旧脚本（或被篡改的脚本）把上游回显的型号名报上来。
+	raw := `{"schema":"model-integrity/v1","models":[{"model":"deepseek-flash","samples":[
+		{"index":1,"state":"complete","parsed_count":328,"expected_count":328,"response_model":"workbuddy/deepseek-v4.1-flash","accepted":true}],
+		"evidence":[{"key":"echo","label":"回显型号","state":"fail","detail":"回显型号: group/auto-glm-5-3-flash"},
+			{"key":"echo","label":"回显型号","state":"pass","detail":"上游回显的型号名与请求一致"},
+			{"key":"identity","label":"指纹身份","state":"pass","detail":"首选候选即申报型号（deepseek-flash）"}],
+		"extra_tests":[{"key":"candy","state":"pass","summary":"回答 21","detail":"连接 api.deepseek.com 超时，联系 ops@example.com 或 https://x.io/y"}]}]}`
+	var in ModelIntegritySnapshot
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	out, err := normalizeAndValidateSnapshot(in)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	payload, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, leaked := range []string{"workbuddy", "response_model", "auto-glm", "deepseek.com", "example.com", "x.io", "https://"} {
+		if strings.Contains(string(payload), leaked) {
+			t.Fatalf("leaked %q in %s", leaked, payload)
+		}
+	}
+	m := out.Models[0]
+	if len(m.Samples) != 1 || m.Samples[0].ParsedCount != 328 || !m.Samples[0].Accepted {
+		t.Fatalf("samples = %+v", m.Samples)
+	}
+	if m.Evidence[0].Detail != "上游回显的型号名与请求不一致（名称不公开）" {
+		t.Fatalf("echo fail detail = %q", m.Evidence[0].Detail)
+	}
+	if m.Evidence[1].Detail != "上游回显的型号名与请求一致" {
+		t.Fatalf("echo pass detail = %q", m.Evidence[1].Detail)
+	}
+	if m.Evidence[2].Detail != "首选候选即申报型号（deepseek-flash）" {
+		t.Fatalf("identity detail = %q", m.Evidence[2].Detail)
+	}
+	if !strings.Contains(m.ExtraTests[0].Detail, "[已隐藏]") || strings.Contains(m.ExtraTests[0].Detail, "deepseek.com") {
+		t.Fatalf("extra detail = %q", m.ExtraTests[0].Detail)
+	}
+}
+
+func TestSanitizePublicTextRedactsHostsKeepsModelNames(t *testing.T) {
+	got := sanitizePublicText("连接 api.deepseek.com 超时；联系 ops@example.com；HTTP 524（3 次请求均失败）", 512)
+	for _, leaked := range []string{"deepseek.com", "example.com", "@", "http"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("leaked %q in %q", leaked, got)
+		}
+	}
+	if strings.Count(got, "[已隐藏]") != 2 || !strings.Contains(got, "HTTP 524（3 次请求均失败）") {
+		t.Fatalf("redacted text = %q", got)
+	}
+	// 指纹库里的型号显示名带斜杠，但不是域名，必须原样保留。
+	if got := sanitizePublicText("gpt-6-astra/6.1-sol", 128); got != "gpt-6-astra/6.1-sol" {
+		t.Fatalf("display name = %q", got)
+	}
+	if got := sanitizePublicText("回答 21，符合预期", 256); got != "回答 21，符合预期" {
+		t.Fatalf("plain text = %q", got)
 	}
 }

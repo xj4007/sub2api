@@ -93,8 +93,9 @@ type ModelIntegritySample struct {
 	ExpectedCount int    `json:"expected_count"`
 	FirstByteMs   int64  `json:"first_byte_ms,omitempty"`
 	DurationMs    int64  `json:"duration_ms,omitempty"`
-	ResponseModel string `json:"response_model,omitempty"` // 上游回显的型号名
 	Accepted      bool   `json:"accepted"`
+	// 不再保留上游回显的型号名（response_model）：里面常带上游账号/渠道前缀，
+	// 即使脚本误报也会在这里被丢弃。
 }
 
 // ModelIntegrityEvidence 是分维度证据项（公开）。
@@ -372,6 +373,20 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 	return out, nil
 }
 
+// 回显型号证据允许的文案（其余一律按状态改写，保证不出现上游回显的原始名称）。
+var safeEchoDetails = map[string]struct{}{
+	"上游回显的型号名与请求一致":                {},
+	"上游回显的型号名与请求一致（上游带自定义前缀或版本后缀）": {},
+	"上游回显的型号名与请求不一致（名称不公开）":        {},
+}
+
+func echoDetailForState(state string) string {
+	if state == "pass" {
+		return "上游回显的型号名与请求一致"
+	}
+	return "上游回显的型号名与请求不一致（名称不公开）"
+}
+
 func normalizeModelIntegrityHistory(in map[string][]ModelIntegrityHistoryPoint) map[string][]ModelIntegrityHistoryPoint {
 	out := map[string][]ModelIntegrityHistoryPoint{}
 	for model, points := range in {
@@ -463,11 +478,19 @@ func normalizeModelIntegrityReport(m ModelIntegrityModelReport) (ModelIntegrityM
 		if key == "" {
 			continue
 		}
+		state := normalizeEvidenceState(e.State)
+		detail := sanitizePublicText(e.Detail, 256)
+		if key == "echo" {
+			// 回显型号的文案只接受固定的安全句式：旧脚本会把上游回显的原始名称写进来。
+			if _, ok := safeEchoDetails[detail]; !ok {
+				detail = echoDetailForState(state)
+			}
+		}
 		nm.Evidence = append(nm.Evidence, ModelIntegrityEvidence{
 			Key:    key,
 			Label:  sanitizePublicText(e.Label, 64),
-			State:  normalizeEvidenceState(e.State),
-			Detail: sanitizePublicText(e.Detail, 256),
+			State:  state,
+			Detail: detail,
 		})
 		if len(nm.Evidence) >= 16 {
 			break
@@ -485,7 +508,6 @@ func normalizeModelIntegrityReport(m ModelIntegrityModelReport) (ModelIntegrityM
 			ExpectedCount: clampNonNegative(sample.ExpectedCount),
 			FirstByteMs:   clampNonNegative64(sample.FirstByteMs),
 			DurationMs:    clampNonNegative64(sample.DurationMs),
-			ResponseModel: sanitizePublicToken(sample.ResponseModel, 64),
 			Accepted:      sample.Accepted,
 		})
 	}
@@ -677,9 +699,24 @@ func sanitizePublicToken(s string, max int) string {
 	return b.String()
 }
 
-// sanitizePublicText 允许中英文与常见标点，但剥离控制字符与尖括号（防 HTML 注入）。
+// 公开文案里不出现网址、域名、邮箱：上游主机与账号信息可能藏在报错文本里。
+var (
+	publicURLPattern    = regexp.MustCompile(`(?i)https?://\S+`)
+	publicEmailPattern  = regexp.MustCompile(`[\w.+-]+@[\w-]+\.[\w.-]+`)
+	publicDomainPattern = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+(?:com|cn|net|org|io|ai|co|me|xyz|top|vip|cc|gg|dev|app|cloud|tech|shop|info|biz|site|online|store|pro|work|fun|space|icu|link|live|art|one|ltd|group|de|uk|us|ru|jp|kr|fr|nl|eu|asia|in|br|au|ca|it|es|pl|tr|tw|hk|sg|club)\b`)
+)
+
+// redactPublicText 把网址、域名、邮箱替换成占位符（不改变其余文字）。
+func redactPublicText(s string) string {
+	s = publicURLPattern.ReplaceAllString(s, "[已隐藏]")
+	s = publicEmailPattern.ReplaceAllString(s, "[已隐藏]")
+	return publicDomainPattern.ReplaceAllString(s, "[已隐藏]")
+}
+
+// sanitizePublicText 允许中英文与常见标点，但剥离控制字符与尖括号（防 HTML 注入），
+// 并抹掉网址 / 域名 / 邮箱；最后按字节截断。
 func sanitizePublicText(s string, max int) string {
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(redactPublicText(s))
 	if s == "" {
 		return ""
 	}

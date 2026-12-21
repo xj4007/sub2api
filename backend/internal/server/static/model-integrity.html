@@ -379,12 +379,17 @@ body {
   color: var(--text-secondary);
 }
 .sample-row:last-child { border-bottom: none; }
-.sample-row .s-idx { font-weight: 600; width: 20px; }
+.sample-row .s-idx { font-weight: 600; min-width: 44px; }
 .sample-row .s-state { min-width: 40px; }
 .sample-row .s-state.ok { color: var(--green); }
 .sample-row .s-state.bad { color: var(--red); }
 .sample-row .s-count { font-family: monospace; }
 .sample-row .s-latency { margin-left: auto; font-family: monospace; font-size: 11px; }
+.samples-summary { font-size: 13px; color: var(--text-secondary); line-height: 1.7; }
+.samples-summary strong { color: var(--text); }
+.samples-details { margin-top: 8px; font-size: 12px; }
+.samples-details > summary { cursor: pointer; color: var(--accent); user-select: none; }
+.samples-note { margin-top: 8px; font-size: 11px; color: var(--text-muted); line-height: 1.6; }
 
 /* Response features */
 .response-features {
@@ -825,21 +830,33 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
     return html;
   }
 
+  // 指纹采样：用一句人话概括，再把每道题的情况折叠起来。
+  // 只展示数量与耗时，不展示上游回显的型号名（可能带上游账号/渠道前缀）。
   function renderSamples(samples) {
     if (!samples || samples.length === 0) return '';
-    let html = '<div class="samples-section"><div class="section-title">采样明细</div>';
-    samples.forEach(s => {
+    const done = samples.filter(s => s.state === 'complete' && s.accepted).length;
+    const ttfts = samples.map(s => s.first_byte_ms || 0).filter(v => v > 0);
+    const avg = ttfts.length ? Math.round(ttfts.reduce((a, b) => a + b, 0) / ttfts.length) : 0;
+    const slowest = ttfts.length ? Math.max(...ttfts) : 0;
+    const rows = samples.map(s => {
       const ok = s.state === 'complete' && s.accepted;
-      html += `<div class="sample-row">
-        <span class="s-idx">#${s.index}</span>
-        <span class="s-state ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'} ${escHtml(s.state)}</span>
-        <span class="s-count">${s.parsed_count}/${s.expected_count} 项</span>
-        ${s.response_model ? `<span style="color:var(--text-muted)">回显: ${escHtml(s.response_model)}</span>` : ''}
-        <span class="s-latency">${s.first_byte_ms ? 'TTFT ' + formatMs(s.first_byte_ms) : ''}${s.duration_ms ? ' · ' + formatMs(s.duration_ms) : ''}</span>
+      return `<div class="sample-row">
+        <span class="s-idx">第 ${s.index} 题</span>
+        <span class="s-state ${ok ? 'ok' : 'bad'}">${ok ? '✓ 答完' : '✗ 未答完'}</span>
+        <span class="s-count">解析出 ${s.parsed_count}/${s.expected_count} 项特征</span>
+        <span class="s-latency">${s.first_byte_ms ? '首字 ' + formatMs(s.first_byte_ms) : ''}</span>
       </div>`;
-    });
-    html += '</div>';
-    return html;
+    }).join('');
+    const speed = avg ? `；首字响应平均 <strong>${formatMs(avg)}</strong>（最慢 ${formatMs(slowest)}）` : '';
+    return `<div class="samples-section">
+      <div class="section-title">指纹采样</div>
+      <div class="samples-summary">本次检测给模型出了 <strong>${samples.length}</strong> 道随机指纹题，<strong>${done}</strong> 道答完${speed}。</div>
+      <details class="samples-details">
+        <summary>查看每道题的情况</summary>
+        ${rows}
+        <div class="samples-note">指纹检测的原理：每道题都是随机生成的纯数字选择题，模型回答的「习惯」会暴露它的指纹，再与指纹库比对来判断实际是哪个模型。这里只记录每道题是否答完、解析出多少特征项、响应快慢，不记录题目和回答内容。</div>
+      </details>
+    </div>`;
   }
 
   const CANDY_QUESTION = '黑色袋子里有苹果味 / 桃子味 / 西瓜味三种糖，每种有圆形和五角星形。数量：圆形 7 / 9 / 8，五角星形 7 / 6 / 4。最少取出多少个，才能保证同时拥有不同形状的苹果味和桃子味？（圆形苹果 + 五角星桃子，或圆形桃子 + 五角星苹果均可）';

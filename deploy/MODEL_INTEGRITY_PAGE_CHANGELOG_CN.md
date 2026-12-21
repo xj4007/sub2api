@@ -568,3 +568,41 @@ node --check /tmp/mi-check.js
 1. 部署脚本把完整镜像引用又拼了一次仓库名（`xj4007/sub2api:xj4007/sub2api:...`），前两轮五台都 `PULL_FAILED`。因为脚本设计成「拉取成功后才写 override」，五台没有被改动、仍在跑旧镜像；修正后第三轮全部成功。
 2. 一次性回填脚本在持有 `public_state_lock` 的 `with` 块里又调用了会自己取同一把锁的 `report_public_snapshot`，自己等自己，把 11:05 的定时主任务也堵在锁上约 11 分钟（11:03–11:16）。发现后终止回填进程，主任务随即继续并于 11:16 推送成功（41 张图片），没有丢检测数据；回填脚本已改为锁外上报。
 3. 10:56 那轮上报发生在后端更新前，旧后端忽略了 `artifacts`，但脚本已把 10 个 id 记为「已推送」；已清空 `pushed-artifacts.json` 让它们重新推送。
+
+
+## 22. 采样明细泄露上游名称的修复 + 采样区改版（2026-12-21 22:3x–23:1x）
+
+### 22.1 用户反馈
+
+- 「采样明细」里的「回显」把上游回显的型号名公开了（例如 `workbuddy/deepseek-v4.1-flash`），要求所有分组都不能显示上游真实名字。
+- 用户看不懂「采样明细」是什么，希望换一种更好理解的方式体现（实在不行可以屏蔽）。
+
+### 22.2 排查（扫描线上快照的全部字符串值）
+
+- 泄露点 2 处：`samples[].response_model`（采样明细的「回显」）与 `evidence[].detail`（「回显型号: xxx」，不一致时带原始名称）。
+- 涉及分组与前缀：21 `opencode-go/`、23 `codebuddy/` 与 `group/`、28 `raccoon/`（此前还有 `workbuddy/`）。
+- 账号名、上游主机名、网址、邮箱均未出现在快照里；带 `/` 的其余字符串只有 schema、指纹库显示名 `gpt-6-astra/6.1-sol` 和 `svg_url`。
+
+### 22.3 三层修复
+
+- 脚本（`check.py`）：
+  - `_build_public_samples` 不再输出 `response_model`；
+  - `_build_public_evidence` 的「回显型号」只比较回显名的最后一段，文案固定为三句安全句式之一；判断规则：完全一致 / 去掉分隔符后与申报或上游型号互相包含（上游自定义前缀、版本后缀）→ 一致；确实是别的型号 → 不一致（名称不公开）；
+  - 新增 `_redact_public_text`：扩展测试的 `summary` / `detail` 抹掉网址、域名、邮箱；
+  - 新增 `_scrub_public_report`：型号卡片出口处再清洗一次（状态文件里的旧报告也走这里）。
+- 后端（白名单，脚本被篡改也挡得住）：`ModelIntegritySample` 去掉 `ResponseModel` 字段；「回显型号」证据文案只接受固定安全句式，其余按状态改写；`sanitizePublicText` 增加网址 / 域名 / 邮箱抹除。
+- 页面：采样区改为「一句人话摘要 + 默认折叠的每题明细 + 原理说明」，不再渲染回显字段；`TTFT` 改为「首字」。
+
+### 22.4 验证
+
+- 脚本自测：回显 `workbuddy/deepseek-v4.1-flash`、`raccoon/sn-minimax-m4`、`group/auto-glm-5-3-flash` → 一致（带前缀/后缀）；`gpt-6-luna`（申报 astra）→ 不一致且不含名称；旧报告清洗后不含 `response_model` 与旧文案；域名 / 邮箱被抹除。
+- Go 单测：`TestNormalizeSnapshotDropsUpstreamEchoNames`、`TestSanitizePublicTextRedactsHostsKeepsModelNames`（含指纹库显示名 `gpt-6-astra/6.1-sol` 必须保留）。
+- 本地端到端（新镜像 + 临时 PG/Redis）：故意上报带 `response_model`、旧式回显文案、域名、邮箱的快照 → 公开输出全部不含。
+- 生产：快照重扫无上游前缀 / 域名 / 账号名；无头浏览器确认采样区显示「本次检测给模型出了 3 道随机指纹题，3 道答完；首字响应平均 7.1s（最慢 9.0s）」，页面 DOM 不含 `response_model`、`TTFT` 与任何上游前缀，控制台无报错。
+
+### 22.5 部署
+
+- 镜像：`xj4007/sub2api:dev-main-f3c70348a-echo-20261221T145401Z`，Digest `sha256:f33c11667c2961cc4fef4079dc733aafe609f0a9352b91fe64ed03e168b9771c`；基于 HEAD `f3c70348a`（含缓存守卫 v2）的干净 worktree + 本次 3 个文件构建。
+- 五台逐台备份 → 拉取 → 写新 Digest override → 只重建 `sub2api` → 核对：全部 `running/healthy`、重启 0、`/health` 200。backup：`20261221T150818Z / 150837Z / 150901Z / 150922Z / 150947Z`。
+- 回滚用前一版（含 v2）：`xj4007/sub2api@sha256:d9dfbd086a8ae50dfa3f85270c763326e0f7cdbfdc40240f210b975767be60a5`。
+- 脚本备份：`/tmp/check.py.bak-20261221-echo`；页面备份：`/tmp/model-integrity.html.bak-20261221-samples`。
