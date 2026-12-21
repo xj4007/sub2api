@@ -181,3 +181,77 @@ git show --stat ef58fe56b   # 文档：缓存守卫 UA 一致化上线记录
 
 - 当前线上镜像：`xj4007/sub2api:dev-main-8582db523e65-20261218T135056Z` / `sha256:1f16d414820163b10b99fbb06037c70ba4f0b1b27bce887ae091b0c59a58d082`（包含 a9fbc05ab 首字 v3、cc4e13248 缓存守卫）
 - 当前 `openai_cache_guard:config`：`{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400}`
+
+---
+
+## 9. 2026-12-20 v2 账号级口径（已实现并测试，**未构建未部署**）
+
+### 9.1 背景：v1 误停 1123
+
+- 2026-12-20 账号 1123 `1-tcboys-0.08-sos` 被 v1 守卫在 16:27 与 21:28 两次自动停调。该账号 warm 命中率 98.82%，是组 5 最高；按 100 笔 warm 分桶共 41 桶，没有一个坏桶。
+- 回放 2026-12-01 至 12-20 组 5 共 25 个账号、142,382 笔有效请求（`session_id` 非空且输入 ≥1024 token）：
+  - v1 口径触发 142 次、19 个账号，其中 15 个是缓存好的账号；把 `sample_requests` 改成 15/20/30 只把触发降到 79/51/27 次，健康账号仍会被停。
+  - 三个根因：冷启动被计入累计（会话首笔命中率 12.82%，空闲 ≥1 小时后 10.30%）；token 加权被单笔大未命中主导（1123 触发会话前 8 笔累计 85.28%，第 9、10 笔把总数拉到 69.07%）；单会话即可停号（1044/1077/1098 的坏桶里低命中几乎都来自 1–2 个会话）。
+  - 盲区：1097 整体命中率 50.21%，但 57 个会话里只有 4 个达到 10 笔，v1 基本抓不到。
+
+### 9.2 v2 规则
+
+- 统计范围：账号级，跨会话跨模型；只统计 **warm** 请求：跳过会话首笔，以及同会话空闲超过 `idle_gap_seconds`（默认 600）后的第一笔。
+- 窗口：近 `account_window_seconds`（默认 604800 = 7 天）的小时桶；每个 `(账号, 模型, 会话)` 最多贡献 `account_session_cap`（默认 20）笔，避免单个长会话主导。
+- 样本门槛：至少 `account_min_samples`（默认 50）笔且至少 `account_min_sessions`（默认 5）个会话。
+- 判定：加权命中率 `cache_read/(input+cache_read+cache_creation)` < `account_min_cache_hit_rate`（默认 0.85），**且** 单笔命中率 < `account_low_hit_rate`（默认 0.80）的请求占比 ≥ `account_min_low_fraction`（默认 0.20）；窗口内完全没有缓存读取仍视为正常。
+- 动作分级：
+  1. 第一次达标：写 `accounts.temp_unschedulable_until`（默认 30 分钟，自动恢复）并记待确认标记；不写 `schedulable`。
+  2. 距离第一次达标 ≥ `confirm_seconds`（默认 21600 = 6 小时）后复评仍达标：硬停 `schedulable=false`（人工恢复），同时清空该账号窗口、写入 1 小时抑制标记（在途样本不会立刻重新分级）。
+  3. 窗口恢复健康时清除待确认标记。
+- 会话级判定在 v2 下只输出 `openai_cache_guard_session_low_cache` 告警，不再写库。
+- 评估节流：每账号 `eval_interval_seconds`（默认 60）最多评估一次。
+
+### 9.3 配置（同一 Redis 键 `openai_cache_guard:config`）
+
+新增字段（缺省即用默认值；`mode` 缺省或未知值时保持 v1 行为，可随时回滚）：
+
+```json
+{
+  "enabled": true,
+  "dry_run": false,
+  "group_ids": [5],
+  "mode": "account_v2",
+  "account_window_seconds": 604800,
+  "account_session_cap": 20,
+  "account_min_samples": 50,
+  "account_min_sessions": 5,
+  "account_min_cache_hit_rate": 0.85,
+  "account_low_hit_rate": 0.8,
+  "account_min_low_fraction": 0.2,
+  "idle_gap_seconds": 600,
+  "confirm_seconds": 21600,
+  "temp_unsched_seconds": 1800,
+  "eval_interval_seconds": 60
+}
+```
+
+- 回滚到 v1：把 `mode` 改成 `session_v1`（或删除该字段），30 秒内各实例生效；v2 的 Redis 键（`openai_cache_guard:v2:*`）有 TTL，会自行过期。
+- 灰度：先 `mode=account_v2` + `dry_run=true`，观察 `openai_cache_guard_v2_would_stop` 日志，再改 `dry_run=false`。
+
+### 9.4 代码文件
+
+- `backend/internal/service/openai_cache_guard.go`：新增 v2 配置字段与解析、`mode` 分支；v1 逻辑拆到 `processOpenAICacheGuardSessionStop`；v2 下会话级只观测（`observeOpenAICacheGuardSession`）。
+- `backend/internal/service/openai_cache_guard_account.go`（新增）：`OpenAICacheGuardAccountCache` 可选接口、`shouldStopOpenAICacheGuardAccount` 纯判定、账号级处理（记录样本 → 节流 → 读窗口 → 分级动作）。
+- `backend/internal/repository/temp_unsched_cache_cache_guard_v2.go`（新增）：Lua 样本脚本（冷启动判定、会话封顶、小时桶、低命中计数、会话 ZSet）、窗口汇总、待确认标记、评估节流锁、停止抑制标记、窗口重置。
+- 测试：`backend/internal/service/openai_cache_guard_v2_test.go`、`backend/internal/repository/temp_unsched_cache_cache_guard_v2_test.go`（miniredis）。
+
+### 9.5 验证
+
+- `go build ./...`、`go vet ./internal/service/ ./internal/repository/` 通过；两个包的守卫专项测试通过，v1 既有测试未改动且继续通过。
+- 用线上导出数据把真实 Redis 载体（miniredis）与 Python 参考实现逐账号比对窗口快照（样本数/输入/缓存/低命中/会话数），25 个账号完全一致。
+- 按实现的精确语义（小时桶 + 评估节流 + 停止抑制）重算触发清单：5 个账号、6 次（1091、1097、1085、1053、1049 两次），1123 从未触发；与批准的回测口径（V2-b）一致，仅 1038 与 1053 因小时桶边界互换。
+- 已知偏差：硬停后不清空会话级封顶计数（`openai_cache_guard:v2:sess:*`），会话通常很短，只会让判定更保守。
+
+### 9.6 部署与启用记录（2026-12-21）
+
+- 代码已随镜像 `sha256:066579feb490031c0a5c858661c119820b84d77e549507000bc179e5fb3d91ef`（提交 `656c42384`，2026-12-21 00:02 五台更新）上线：二进制含 `openai_cache_guard:v2:*` 键、`account_v2` 模式常量与 v2 日志事件；本次**未重新构建**。
+- 2026-12-21 08:33 启用：共享 Redis `openai_cache_guard:config` 写入 `mode=account_v2` 与全部 v2 参数（窗口 604800 秒、会话封顶 20、门槛 50 笔/5 会话、阈值 0.85、低命中占比 0.20、空闲 600 秒、确认 21600 秒、临时停调 1800 秒、评估节流 60 秒），`dry_run=false`。
+- 启用前配置（回滚用）：`{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400}`；回滚方式是把 `mode` 改回 `session_v1` 或删除该字段，30 秒内各实例生效。
+- 验证（08:36）：账号 1122 已产生 v2 样本（小时桶 `n=25 / prompt=2304447 / cache=2056539 / low=4`，会话 ZSet 2 个成员），评估节流锁在用；v1 会话键继续写入（仅观测）；无 v2 临时停调或硬停；五台 running/healthy、restarts 0、`/health` 200。
+- 注意：v2 窗口从启用时刻起累积，历史样本不参与；账号需重新累积 50 笔 warm 样本且覆盖 5 个会话才会被评估。

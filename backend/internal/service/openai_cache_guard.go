@@ -38,9 +38,17 @@ const (
 	openAICacheGuardConfigTTL     = 30 * time.Second
 	openAICacheGuardConfigTimeout = 200 * time.Millisecond
 	openAICacheGuardRedisTimeout  = 2 * time.Second
+	openAICacheGuardEvalTimeout   = 3 * time.Second
 	openAICacheGuardDBTimeout     = 3 * time.Second
 
 	openAICacheGuardDefaultGroupID = 5
+
+	// openAICacheGuardModeSessionV1 是 v1 口径：按 (账号, 模型, 会话) 前 N 次累计判定，
+	// 低于阈值直接停账号调度。
+	openAICacheGuardModeSessionV1 = "session_v1"
+	// openAICacheGuardModeAccountV2 是 v2 口径：账号级 warm 样本滑窗 + 二次确认，
+	// 会话级判定只做观测告警，不再停号。
+	openAICacheGuardModeAccountV2 = "account_v2"
 )
 
 // OpenAICacheGuardSessionSnapshot 是 Redis 中某个 session 的累计结果。
@@ -71,6 +79,20 @@ type openAICacheGuardSettings struct {
 	MinCacheHitRate float64
 	MinPromptTokens int
 	SessionTTL      time.Duration
+
+	// v2（账号级口径）配置，仅在 Mode == account_v2 时生效。
+	Mode                   string
+	AccountWindow          time.Duration
+	AccountSessionCap      int
+	AccountMinSamples      int
+	AccountMinSessions     int
+	AccountMinCacheHitRate float64
+	AccountLowHitRate      float64
+	AccountMinLowFraction  float64
+	IdleGap                time.Duration
+	ConfirmAfter           time.Duration
+	TempUnschedDuration    time.Duration
+	EvalInterval           time.Duration
 }
 
 func defaultOpenAICacheGuardSettings() openAICacheGuardSettings {
@@ -82,6 +104,19 @@ func defaultOpenAICacheGuardSettings() openAICacheGuardSettings {
 		MinCacheHitRate: 0.80,
 		MinPromptTokens: 1024,
 		SessionTTL:      24 * time.Hour,
+
+		Mode:                   openAICacheGuardModeSessionV1,
+		AccountWindow:          7 * 24 * time.Hour,
+		AccountSessionCap:      20,
+		AccountMinSamples:      50,
+		AccountMinSessions:     5,
+		AccountMinCacheHitRate: 0.85,
+		AccountLowHitRate:      0.80,
+		AccountMinLowFraction:  0.20,
+		IdleGap:                10 * time.Minute,
+		ConfirmAfter:           6 * time.Hour,
+		TempUnschedDuration:    30 * time.Minute,
+		EvalInterval:           time.Minute,
 	}
 }
 
@@ -93,6 +128,19 @@ type openAICacheGuardRawSettings struct {
 	MinCacheHitRate   *float64 `json:"min_cache_hit_rate"`
 	MinPromptTokens   *int     `json:"min_prompt_tokens"`
 	SessionTTLSeconds *int     `json:"session_ttl_seconds"`
+
+	Mode                       *string  `json:"mode"`
+	AccountWindowSeconds       *int     `json:"account_window_seconds"`
+	AccountSessionCap          *int     `json:"account_session_cap"`
+	AccountMinSamples          *int     `json:"account_min_samples"`
+	AccountMinSessions         *int     `json:"account_min_sessions"`
+	AccountMinCacheHitRate     *float64 `json:"account_min_cache_hit_rate"`
+	AccountLowHitRate          *float64 `json:"account_low_hit_rate"`
+	AccountMinLowFraction      *float64 `json:"account_min_low_fraction"`
+	IdleGapSeconds             *int     `json:"idle_gap_seconds"`
+	ConfirmSeconds             *int     `json:"confirm_seconds"`
+	TempUnschedSeconds         *int     `json:"temp_unsched_seconds"`
+	EvalIntervalSeconds        *int     `json:"eval_interval_seconds"`
 }
 
 func parseOpenAICacheGuardSettings(raw string) (openAICacheGuardSettings, error) {
@@ -131,6 +179,26 @@ func parseOpenAICacheGuardSettings(raw string) (openAICacheGuardSettings, error)
 	cfg.MinCacheHitRate = openAITextGuardFloatOr(parsed.MinCacheHitRate, cfg.MinCacheHitRate, 0, 1)
 	cfg.MinPromptTokens = openAITextGuardIntOr(parsed.MinPromptTokens, cfg.MinPromptTokens, 0, 10_000_000)
 	cfg.SessionTTL = time.Duration(openAITextGuardIntOr(parsed.SessionTTLSeconds, int(cfg.SessionTTL.Seconds()), 60, 7*24*3600)) * time.Second
+
+	if parsed.Mode != nil {
+		switch strings.TrimSpace(*parsed.Mode) {
+		case openAICacheGuardModeAccountV2:
+			cfg.Mode = openAICacheGuardModeAccountV2
+		case openAICacheGuardModeSessionV1:
+			cfg.Mode = openAICacheGuardModeSessionV1
+		}
+	}
+	cfg.AccountWindow = time.Duration(openAITextGuardIntOr(parsed.AccountWindowSeconds, int(cfg.AccountWindow.Seconds()), 3600, 30*24*3600)) * time.Second
+	cfg.AccountSessionCap = openAITextGuardIntOr(parsed.AccountSessionCap, cfg.AccountSessionCap, 1, 1000)
+	cfg.AccountMinSamples = openAITextGuardIntOr(parsed.AccountMinSamples, cfg.AccountMinSamples, 10, 100_000)
+	cfg.AccountMinSessions = openAITextGuardIntOr(parsed.AccountMinSessions, cfg.AccountMinSessions, 1, 1000)
+	cfg.AccountMinCacheHitRate = openAITextGuardFloatOr(parsed.AccountMinCacheHitRate, cfg.AccountMinCacheHitRate, 0, 1)
+	cfg.AccountLowHitRate = openAITextGuardFloatOr(parsed.AccountLowHitRate, cfg.AccountLowHitRate, 0, 1)
+	cfg.AccountMinLowFraction = openAITextGuardFloatOr(parsed.AccountMinLowFraction, cfg.AccountMinLowFraction, 0, 1)
+	cfg.IdleGap = time.Duration(openAITextGuardIntOr(parsed.IdleGapSeconds, int(cfg.IdleGap.Seconds()), 0, 24*3600)) * time.Second
+	cfg.ConfirmAfter = time.Duration(openAITextGuardIntOr(parsed.ConfirmSeconds, int(cfg.ConfirmAfter.Seconds()), 0, 30*24*3600)) * time.Second
+	cfg.TempUnschedDuration = time.Duration(openAITextGuardIntOr(parsed.TempUnschedSeconds, int(cfg.TempUnschedDuration.Seconds()), 60, 24*3600)) * time.Second
+	cfg.EvalInterval = time.Duration(openAITextGuardIntOr(parsed.EvalIntervalSeconds, int(cfg.EvalInterval.Seconds()), 5, 3600)) * time.Second
 	return cfg, nil
 }
 
@@ -318,6 +386,23 @@ func (rt *openAICacheGuardRuntime) process(event openAICacheGuardEvent) {
 		return
 	}
 
+	if cfg.Mode == openAICacheGuardModeAccountV2 {
+		// v2：会话级判定只观测告警，停号只走账号级口径。
+		rt.observeOpenAICacheGuardSession(ctx, event, cfg, cache)
+		rt.processOpenAICacheGuardAccount(event, cfg)
+		return
+	}
+
+	rt.processOpenAICacheGuardSessionStop(ctx, event, cfg, cache)
+}
+
+// processOpenAICacheGuardSessionStop 是 v1 口径：会话前 N 次累计低于阈值即停号。
+func (rt *openAICacheGuardRuntime) processOpenAICacheGuardSessionStop(
+	ctx context.Context,
+	event openAICacheGuardEvent,
+	cfg openAICacheGuardSettings,
+	cache OpenAICacheGuardCache,
+) {
 	snapshot, err := cache.RecordOpenAICacheGuardSessionRequest(
 		ctx,
 		event.accountID,
@@ -365,6 +450,43 @@ func (rt *openAICacheGuardRuntime) process(event openAICacheGuardEvent) {
 		return
 	}
 	slog.Warn("openai_cache_guard_account_stopped", attrs...)
+}
+
+// observeOpenAICacheGuardSession 在 v2 模式下继续累计会话级样本，但只输出告警，不写库。
+func (rt *openAICacheGuardRuntime) observeOpenAICacheGuardSession(
+	ctx context.Context,
+	event openAICacheGuardEvent,
+	cfg openAICacheGuardSettings,
+	cache OpenAICacheGuardCache,
+) {
+	snapshot, err := cache.RecordOpenAICacheGuardSessionRequest(
+		ctx,
+		event.accountID,
+		event.model,
+		event.sessionID,
+		event.promptTokens,
+		event.cacheReadTokens,
+		cfg.SampleRequests,
+		int(cfg.SessionTTL.Seconds()),
+	)
+	if err != nil {
+		rt.logCacheError("record_session", err)
+		return
+	}
+	hitRate, stop := shouldStopOpenAICacheGuardSession(snapshot, cfg)
+	if !stop {
+		return
+	}
+	slog.Warn("openai_cache_guard_session_low_cache",
+		"account_id", event.accountID,
+		"model", event.model,
+		"session_id_hash", openAICacheGuardSessionIDHash(event.sessionID),
+		"requests", snapshot.Count,
+		"prompt_tokens", snapshot.PromptTokens,
+		"cache_read_tokens", snapshot.CacheReadTokens,
+		"cache_hit_rate", hitRate,
+		"min_cache_hit_rate", cfg.MinCacheHitRate,
+		"action", "observe_only")
 }
 
 // openAICacheGuardSessionIDHash 只用于日志关联，避免输出完整客户端 session_id。
