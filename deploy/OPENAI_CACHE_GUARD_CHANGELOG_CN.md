@@ -255,3 +255,10 @@ git show --stat ef58fe56b   # 文档：缓存守卫 UA 一致化上线记录
 - 启用前配置（回滚用）：`{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400}`；回滚方式是把 `mode` 改回 `session_v1` 或删除该字段，30 秒内各实例生效。
 - 验证（08:36）：账号 1122 已产生 v2 样本（小时桶 `n=25 / prompt=2304447 / cache=2056539 / low=4`，会话 ZSet 2 个成员），评估节流锁在用；v1 会话键继续写入（仅观测）；无 v2 临时停调或硬停；五台 running/healthy、restarts 0、`/health` 200。
 - 注意：v2 窗口从启用时刻起累积，历史样本不参与；账号需重新累积 50 笔 warm 样本且覆盖 5 个会话才会被评估。
+
+### 9.7 2026-12-21 17:10–18:00：漏带 v2 的镜像导致 v1 误停，已修复并重新部署
+
+- 事故：11:01 部署的镜像 `sha256:18b16311cfdd…`（按提交 `9c71020d8` 的干净树构建）**不含 v2 代码**（v2 四个文件当时仍是未跟踪状态），老二进制忽略配置里的 `mode=account_v2`，退回 v1 口径（`enabled:true, dry_run:false`），当天 15:21、16:25、17:08 三次按会话前 10 次累计 <80% 停掉 1123（17:08 触发会话 `01a2772d-4539-72f3-9d00-f95e0e0566a5` / gpt-6.3-astra，累计 77.07%），均由人工手动恢复。
+- 处置：17:37 Redis 先改 `dry_run:true` 止住 v1 自动停号；随后提交 `168f79dca`（v2 四个文件 + `openai_cache_guard.go` + 本文档），构建镜像 Tag `dev-main-168f79dca-20261221T094114Z` / Digest `sha256:d9dfbd086a8ae50dfa3f85270c763326e0f7cdbfdc40240f210b975767be60a5`，五台逐台 pull + 写 digest override + `force-recreate sub2api`（App-2 17:51、App-11 17:52、App-12 17:52、App-13 17:53、App-14 17:54），均 running/healthy、restarts 0、`/health` 200、二进制含 `account_v2`。
+- 17:55 Redis 恢复 `dry_run=false`，v2 重新采样（1102 当小时桶持续增长），无 v2 临时停调或硬停。
+- 已知限制：每会话 20 笔封顶记在 `openai_cache_guard:v2:sess:*`（TTL 7 天），长会话用满后不再计入窗口。1123 当前活跃会话 `acct_n` 分别为 46 和 555，均已封顶，因此它暂时没有新样本、也不会被评估——这只会让守卫对该账号变盲，不会造成误停。若要恢复长会话的检测能力，需要把封顶改成按天刷新（例如会话键 TTL 改 24 小时）并重新回放验证。
