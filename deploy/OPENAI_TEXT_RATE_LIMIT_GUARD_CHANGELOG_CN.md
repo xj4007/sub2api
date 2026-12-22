@@ -1,14 +1,16 @@
-# OpenAI 文本模型限流守卫（v3）功能说明与上游合并冲突处理
+# OpenAI 文本模型限流守卫（v4）功能说明与上游合并冲突处理
 
 本文档记录 Sub2API 当前“OpenAI 文本模型限流守卫”二开功能涉及的文件、配置、运行逻辑、Redis 键、上线记录和多人/上游合并时的冲突处理方法。
 
-文档适用范围：2026-12-17 v1（`100cfb5bf613`）→ 2026-12-18 v2（`7e0d69a46cd4`，已上线）→ 2026-12-18 晚 v3（当前已上线）。v3 按用户要求废除 20 秒规则：lookback 窗口内首字 ≥30 秒（或失败/超时）样本累计 ≥8 次即暂停，窗口保持 10 分钟；冷却默认 5 分钟、退避封顶 10 分钟；新增“最低可用账号保护”并过滤 4xx/5xx 的 bad 样本。设计演进和红队评审原文在 `docs/changes/2026-12-16-openai-text-rate-limit-analysis/`（该目录被 `.gitignore` 的 `docs/*` 忽略，只保存在本机构建机）；本文档是可随仓库维护的说明。不要把本文档中的本地测试端口、临时环境变量或 Redis 密码当作生产配置。
+文档适用范围：2026-12-17 v1（`100cfb5bf613`）→ 2026-12-18 v2（`7e0d69a46cd4`，已上线）→ 2026-12-18 晚 v3（已上线）→ 2026-12-22 v4（新增“同一会话连续慢”触发，代码已实现并通过本地验证，**尚未构建部署、默认关闭**）。v3 按用户要求废除 20 秒规则：lookback 窗口内首字 ≥30 秒（或失败/超时）样本累计 ≥8 次即暂停，窗口保持 10 分钟；冷却默认 5 分钟、退避封顶 10 分钟；新增“最低可用账号保护”并过滤 4xx/5xx 的 bad 样本。v4 只加一条与账号级规则并列的触发条件，暂停动作完全复用既有 trip。设计演进和红队评审原文在 `docs/changes/2026-12-16-openai-text-rate-limit-analysis/`（该目录被 `.gitignore` 的 `docs/*` 忽略，只保存在本机构建机）；本文档是可随仓库维护的说明。不要把本文档中的本地测试端口、临时环境变量或 Redis 密码当作生产配置。
 
 变更历史：
 
 - **2026-12-17 v1**：双信号触发（429 + 首字延迟，5 条中 3 条 ≥10s 且 ≥3×健康 peer / 连续 3 条 ≥30s），15 分钟冷却 + 退避，半开期敏感阈值。已上线五台业务服务器。
 - **2026-12-18 v2**：按用户要求收紧首字条件为：lookback 窗口内 **≥20s 计数 ≥10 次** 或 **≥30s（含失败/超时）计数 ≥3 次**立即暂停；移除 peer 相对比较、移除半开敏感阈值与半开配置；冷却最小值从 10 分钟降为 5 分钟（可配 5 或 15；退避默认保留）。已构建镜像并逐台更新五台服务器；**同时按用户要求把共享 Redis `openai_text_guard:config` 改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"}}`，对所有已启用 OpenAI 文本模型账号生效**（默认冷却仍为 15 分钟 + 退避，未设置 `cooldown_minutes` 覆盖）。
-- **2026-12-18 晚 v3（当前已上线）**：**废除 20s×10 规则**；改为 lookback **10 分钟**窗口内首字 **≥30s（或失败/超时）累计 ≥8 次** → 暂停；冷却默认改 **5 分钟**（退避 5→10，10 封顶，`max_cooldown_minutes=10`）；新增 `min_available_accounts_per_model=2` 最低可用账号保护（冷却前该模型可调度数-1<2 就跳过，不再冷却，等待已冷却账号恢复）；4xx/5xx 上游响应不再计入 `bad` 样本。
+- **2026-12-18 晚 v3（已上线）**：**废除 20s×10 规则**；改为 lookback **10 分钟**窗口内首字 **≥30s（或失败/超时）累计 ≥8 次** → 暂停；冷却默认改 **5 分钟**（退避 5→10，10 封顶，`max_cooldown_minutes=10`）；新增 `min_available_accounts_per_model=2` 最低可用账号保护（冷却前该模型可调度数-1<2 就跳过，不再冷却，等待已冷却账号恢复）；4xx/5xx 上游响应不再计入 `bad` 样本。
+- **2026-12-21 配置调整（已生效）**：按用户要求把共享 Redis `openai_text_guard:config` 改为 `{"enabled":true,"dry_run":false,"models":{"mode":"text_default"},"cooldown_minutes":10,"max_concurrent_cooled_per_model":3}`。因 `max_cooldown_minutes` 仍是默认 10，退避算出的 20 分钟被封顶，**所有 trip 冷却都是 10 分钟**（5→10 的退避升级消失）；同模型最多 3 个账号同时冷却。
+- **2026-12-22 v4（代码已实现，未部署，默认关闭）**：新增 `session_trip` 触发——同一 `(账号, 模型, 会话)` 连续 3 次首字 ≥30s → **复用现有 trip 暂停该账号该模型的调度**（不解绑粘性、不改调度器）；配置 `session_trip.enabled=false`、`session_trip.dry_run=true`。详见 §11。
 
 ---
 
@@ -72,7 +74,7 @@ OpenAI 文本模型账号（例如 `1-ctoken-0.05-sos`）可能在上游没有�
 
 | 文件 | 函数/位置 | 新增代码 | 作用 |
 |---|---|---|---|
-| `backend/internal/service/openai_gateway_usage.go` | `RecordUsage` 开头、`result` nil 检查之后 | `s.observeOpenAITextRateLimitUsage(input.Account, result)` | 成功请求采样（首字/input/cache_read）。仅入队，不访问 Redis |
+| `backend/internal/service/openai_gateway_usage.go` | `RecordUsage` 开头、`result` nil 检查之后 | `s.observeOpenAITextRateLimitUsage(input.Account, result, input.SessionID)` | 成功请求采样（首字/input/cache_read/会话标识）。仅入队，不访问 Redis |
 | `backend/internal/service/openai_account_scheduler.go` | `ReportOpenAIAccountScheduleResult` 开头、`account == nil` 检查之后 | `if !success { s.observeOpenAITextRateLimitOutcome(account, model) }` | 失败/超时请求采样。必须在 `getOpenAIAccountScheduler` / legacy nil 早退之前 |
 | `backend/internal/service/openai_account_runtime_block_fastpath.go` | `handleOpenAIAccountUpstreamError` 的 `if statusCode == http.StatusTooManyRequests` 块内、`markOpenAIOAuth429RateLimited` 之前 | `s.observeOpenAITextRateLimit429(stateCtx, account, canonicalModel, headers, responseBody)` | 429 快速通道。只做只读分类，不新建 OAuth 窗口 |
 | `backend/internal/service/admin_account.go` | `ClearAccountError` 末尾、`ClearTempUnschedulable` 之后、重新 `GetByID` 之前 | `runOpenAITextGuardAccountCleared(ctx, id)` | clear-error 时清理 Redis 守卫状态 |
@@ -280,7 +282,7 @@ git diff --name-only HEAD -- \
 
 1. `backend/internal/service/openai_gateway_usage.go` — `RecordUsage` 开头：
    - 现在的锚点：`input.Result`/`result` 的 nil 检查之后、任何计费/去重逻辑之前；
-   - 代码：`s.observeOpenAITextRateLimitUsage(input.Account, result)`。
+   - 代码：`s.observeOpenAITextRateLimitUsage(input.Account, result, input.SessionID)`（v4 起多传 `input.SessionID`，用于会话维度计数）；
    - 若上游重构了 `RecordUsage` 签名或结果结构，优先调整新函数参数适配，保持调用存在。
 
 2. `backend/internal/service/openai_account_scheduler.go` — `ReportOpenAIAccountScheduleResult` 开头：
@@ -393,3 +395,70 @@ docker exec -i sub2api-db-postgres psql -U sub2api -d sub2api -c \
 - 默认 `min_available_accounts_per_model=2`；`max_concurrent_cooled_per_model=2` 保留。无数据库 schema 变更。
 - 回放 v3：detection-only 112 次总触发、1102 72 次；生产模拟 1102 在 12-16 3 次（13:50:18 5m、14:16:23 10m、14:42:40 10m），00:00–09:00 健康基线不触发；事故窗口命中 3 次。`go build ./...`、`go vet`、`go test ./internal/repository/ ./internal/service/` 全量通过。
 - 2026-12-18 晚已上线：镜像 Tag `xj4007/sub2api:dev-main-a9fbc05ab313-20261218T130133Z`，Digest `sha256:68eaa2e62366fafa467908807346d792f21a47fa136cb97c9ba6853fc27ec05c`；五台逐台备份更新并核对 `running/healthy`、restart 0、`/health` 200、`/healthy` 200；`openai_text_guard:config` 未改（无 fast/cooldown 覆盖，自动使用 v3 默认值）。同镜像也启用了 `openai_cache_guard:config` 缓存守卫。
+
+---
+
+## 11. 2026-12-22 v4：同一会话连续慢触发（代码已实现，未部署，默认关闭）
+
+### 11.1 背景与问题
+
+- 2026-12-22 16:24–16:39：用户 `13066604977@163.com`（users.id 70）在 1102 上连续 7 笔首字 41–105s，但同账号同模型上用户 152 的 80 笔 P50 仅 10.4s。
+- 账号级规则（10 分钟×8 次）在这个窗口只数到 3–5 条（受 `max_samples=32` 裁剪），未触发；16:38:51 由管理员手动把 1102 设为 `schedulable=false`。
+- 根因：账号级规则按“账号 × 模型”计数，**个别会话慢、账号整体不慢**时抓不到。
+- 用户决定：不做会话级逃逸/解绑粘性，直接“暂停调度”，等冷却完自动恢复重试。
+
+### 11.2 规则
+
+- 计数维度：`(账号, 模型, 会话哈希)`。会话哈希用调度器同一个 `deriveOpenAISessionHashes(sessionID)` 的 currentHash（xxhash），与粘性会话口径一致；`input.SessionID` 为空（无显式会话标识）的请求不参与。
+- 触发：同一维度**连续** N 次（默认 3）首字 ≥ `ttft_ms`（默认 30000）→ 暂停。任意一次快样本（< 阈值）立即清零连续计数。
+- 冷启动豁免：`cache_read_tokens == 0 && input_tokens ≥ cold_input_tokens` 的样本，只有首字 ≥ `cold_ttft_ms`（默认 30s）才计入；低于阈值的冷启动样本既不 +1 也不清零，避免换账号后的第一跳被误判。
+- 失败/超时样本（bad）不参与本规则，仍只由账号级规则处理。
+- 动作：**完全复用现有 `trip()`** —— 写 `accounts.extra.model_rate_limits[<模型>]`（reason 仍是 `openai_text_rate_limit_guard`）；最低可用账号保护、冷却槽上限、退避、tripped 去重、失败回滚全部生效。**不改调度器、不解绑粘性会话、不写 `schedulable`。**
+- 优先级：账号级规则先判，账号级未命中才看会话规则；命中后日志 `openai_text_guard_tripped` 带 `source=session`、`reason=session_streak`。
+- 触发成功后清空该会话的连续计数，避免冷却结束后第一条慢样本立刻再次触发。
+
+### 11.3 配置（同一 Redis 键 `openai_text_guard:config`）
+
+```json
+"session_trip": {
+  "enabled": false,
+  "dry_run": true,
+  "ttft_ms": 30000,
+  "consecutive": 3,
+  "streak_ttl_seconds": 900
+}
+```
+
+- 默认关闭 + dry_run；取值范围：`ttft_ms` 1000–600000、`consecutive` 1–64、`streak_ttl_seconds` 60–86400。
+- 启用（保留 2026-12-21 的冷却配置）：
+
+```bash
+... redis-cli ... SET openai_text_guard:config '{"enabled":true,"dry_run":false,"models":{"mode":"text_default"},"cooldown_minutes":10,"max_concurrent_cooled_per_model":3,"session_trip":{"enabled":true,"dry_run":false}}'
+```
+
+- 回滚：把 `session_trip.enabled` 改回 `false`（各实例 30 秒内生效）；残留计数键有 TTL 自然过期。
+
+### 11.4 Redis 键
+
+| Key | 类型 | TTL | 说明 |
+|---|---|---|---|
+| `openai_text_guard:sess_streak:{acct}:{modelToken}:{sessionToken}` | STRING（计数） | `streak_ttl_seconds`（默认 900s） | 连续慢计数：慢样本 `INCR` + 刷新 TTL，快样本 `DEL`；`sessionToken` = 会话哈希再取 sha256 前 8 字节 hex，防 key 注入/超长 |
+
+### 11.5 涉及文件
+
+- `backend/internal/service/openai_text_ratelimit_guard.go`：新增 `openAITextGuardSessionTripSettings`、raw/解析、`OpenAITextGuardSessionStreakCache` 可选接口、事件 `sessionHash` 字段、`openAITextGuardSessionSlow`、`evaluateSessionTrip`、`process` 内并列判定与触发后清零；`observeOpenAITextRateLimitUsage` 增加 `sessionID` 参数。
+- `backend/internal/repository/temp_unsched_cache_text_guard_session.go`（新增）：Lua 原子计数 + key 哈希 + 编译断言 `var _ service.OpenAITextGuardSessionStreakCache = (*tempUnschedCache)(nil)`。
+- `backend/internal/service/openai_gateway_usage.go`：hook 调用多传 `input.SessionID`（仍是 1 行）。
+- 测试：`backend/internal/repository/temp_unsched_cache_text_guard_session_test.go`（miniredis：自增/清零/隔离/无效入参/TTL/哈希 key）、`backend/internal/service/openai_text_ratelimit_guard_session_test.go`（配置默认与覆盖、取值夹取、冷启动豁免）。
+
+### 11.6 本地验证（未构建镜像、未部署）
+
+- `GOFLAGS=-mod=mod GOPROXY=off go build ./...` 通过；`go vet ./internal/service/ ./internal/repository/` 通过。
+- `GOFLAGS=-mod=mod GOPROXY=off go test ./internal/repository/ ./internal/service/ -count=1` 全量通过。
+- 无数据库 schema 变更、无 wire/routes/前端改动、无新依赖；`backend/internal/service/testdata/openai_text_guard/05-replay-events.csv` 未改动。
+
+### 11.7 已知取舍
+
+- 暂停是账号 × 模型级：**单个会话慢会连带暂停该账号该模型上其他用户的流量**（本次案例中用户 152 的 80 笔正常请求也会被挪走）。这是“简单暂停”相对“会话级逃逸”的代价。
+- 会话级逃逸（个别慢会话单独迁走）仍未实现。
+- 用户自设 `reasoning_effort=xhigh` 本身会拉长首字；本规则不区分 `reasoning_effort`，可能把用户自己设的高推理强度算成账号问题，可先 `dry_run=true` 观察或调大 `consecutive`。

@@ -126,6 +126,15 @@ type openAITextGuardSchedulableCounter interface {
 	CountOpenAITextGuardSchedulableAccounts(ctx context.Context, modelKey string) (int, error)
 }
 
+// OpenAITextGuardSessionStreakCache 是「同一会话连续慢」计数需要的 Redis 能力（可选接口）。
+// 由 repository 层的 *tempUnschedCache 实现，通过类型断言接入，零 DI 改动；
+// 断言失败时该规则静默不生效（fail-open，不影响账号级规则）。
+type OpenAITextGuardSessionStreakCache interface {
+	// RecordOpenAITextGuardSessionStreak 记录一次会话样本：
+	// slow=true 连续计数 +1 并刷新 TTL，slow=false 清零。返回当前连续计数。
+	RecordOpenAITextGuardSessionStreak(ctx context.Context, accountID int64, modelKey, sessionHash string, slow bool, ttlSeconds int) (int, error)
+}
+
 // ---------------------------------------------------------------------------
 // 配置
 // ---------------------------------------------------------------------------
@@ -140,6 +149,14 @@ type openAITextGuardFastSettings struct {
 	MaxSamples      int
 }
 
+type openAITextGuardSessionTripSettings struct {
+	Enabled     bool
+	DryRun      bool
+	TTFT        time.Duration
+	Consecutive int
+	StreakTTL   time.Duration
+}
+
 type openAITextRateLimitGuardSettings struct {
 	Enabled                      bool
 	DryRun                       bool
@@ -150,6 +167,7 @@ type openAITextRateLimitGuardSettings struct {
 	DenyPrefixes                 []string
 	DenyMode                     string
 	Fast                         openAITextGuardFastSettings
+	SessionTrip                  openAITextGuardSessionTripSettings
 	HTTP429Enabled               bool
 	HTTP429Cooldown              time.Duration
 	Cooldown                     time.Duration
@@ -189,6 +207,13 @@ func defaultOpenAITextRateLimitGuardSettings() openAITextRateLimitGuardSettings 
 			ColdInputTokens: 50000,
 			ColdTTFT:        30 * time.Second,
 			MaxSamples:      32,
+		},
+		SessionTrip: openAITextGuardSessionTripSettings{
+			Enabled:     false,
+			DryRun:      true,
+			TTFT:        30 * time.Second,
+			Consecutive: 3,
+			StreakTTL:   15 * time.Minute,
 		},
 		HTTP429Enabled:               true,
 		HTTP429Cooldown:              120 * time.Second,
@@ -231,20 +256,31 @@ type openAITextGuardRawBackoff struct {
 	ResetAfterMinutes *int     `json:"reset_after_minutes"`
 }
 
+// openAITextGuardRawSessionTrip 是「同一会话连续慢 → 暂停该账号该模型」的配置。
+// 与账号级 10 分钟×8 次规则并列，触发后走同一条 trip（同一套保护与冷却）。
+type openAITextGuardRawSessionTrip struct {
+	Enabled          *bool `json:"enabled"`
+	DryRun           *bool `json:"dry_run"`
+	TTFTMs           *int  `json:"ttft_ms"`
+	Consecutive      *int  `json:"consecutive"`
+	StreakTTLSeconds *int  `json:"streak_ttl_seconds"`
+}
+
 type openAITextGuardRawSettings struct {
-	Enabled                      *bool                      `json:"enabled"`
-	DryRun                       *bool                      `json:"dry_run"`
-	AccountAllowlist             []int64                    `json:"account_allowlist"`
-	AccountDenylist              []int64                    `json:"account_denylist"`
-	Models                       *openAITextGuardRawModels  `json:"models"`
-	Fast                         *openAITextGuardRawFast    `json:"fast"`
-	HTTP429                      *openAITextGuardRawHTTP429 `json:"http429"`
-	CooldownMinutes              *int                       `json:"cooldown_minutes"`
-	MinCooldownMinutes           *int                       `json:"min_cooldown_minutes"`
-	MaxCooldownMinutes           *int                       `json:"max_cooldown_minutes"`
-	Backoff                      *openAITextGuardRawBackoff `json:"backoff"`
-	MaxConcurrentCooledPerModel  *int                       `json:"max_concurrent_cooled_per_model"`
-	MinAvailableAccountsPerModel *int                       `json:"min_available_accounts_per_model"`
+	Enabled                      *bool                          `json:"enabled"`
+	DryRun                       *bool                          `json:"dry_run"`
+	AccountAllowlist             []int64                        `json:"account_allowlist"`
+	AccountDenylist              []int64                        `json:"account_denylist"`
+	Models                       *openAITextGuardRawModels      `json:"models"`
+	Fast                         *openAITextGuardRawFast        `json:"fast"`
+	SessionTrip                  *openAITextGuardRawSessionTrip `json:"session_trip"`
+	HTTP429                      *openAITextGuardRawHTTP429     `json:"http429"`
+	CooldownMinutes              *int                           `json:"cooldown_minutes"`
+	MinCooldownMinutes           *int                           `json:"min_cooldown_minutes"`
+	MaxCooldownMinutes           *int                           `json:"max_cooldown_minutes"`
+	Backoff                      *openAITextGuardRawBackoff     `json:"backoff"`
+	MaxConcurrentCooledPerModel  *int                           `json:"max_concurrent_cooled_per_model"`
+	MinAvailableAccountsPerModel *int                           `json:"min_available_accounts_per_model"`
 }
 
 func openAITextGuardClampInt(value, minValue, maxValue int) int {
@@ -359,6 +395,14 @@ func parseOpenAITextRateLimitGuardSettings(raw string) (openAITextRateLimitGuard
 	if http429 := parsed.HTTP429; http429 != nil {
 		cfg.HTTP429Enabled = openAITextGuardBoolOr(http429.Enabled, cfg.HTTP429Enabled)
 		cfg.HTTP429Cooldown = time.Duration(openAITextGuardIntOr(http429.CooldownSeconds, int(cfg.HTTP429Cooldown.Seconds()), 1, 7200)) * time.Second
+	}
+
+	if sessionTrip := parsed.SessionTrip; sessionTrip != nil {
+		cfg.SessionTrip.Enabled = openAITextGuardBoolOr(sessionTrip.Enabled, cfg.SessionTrip.Enabled)
+		cfg.SessionTrip.DryRun = openAITextGuardBoolOr(sessionTrip.DryRun, cfg.SessionTrip.DryRun)
+		cfg.SessionTrip.TTFT = time.Duration(openAITextGuardIntOr(sessionTrip.TTFTMs, int(cfg.SessionTrip.TTFT.Milliseconds()), 1000, 600000)) * time.Millisecond
+		cfg.SessionTrip.Consecutive = openAITextGuardIntOr(sessionTrip.Consecutive, cfg.SessionTrip.Consecutive, 1, 64)
+		cfg.SessionTrip.StreakTTL = time.Duration(openAITextGuardIntOr(sessionTrip.StreakTTLSeconds, int(cfg.SessionTrip.StreakTTL.Seconds()), 60, 86400)) * time.Second
 	}
 
 	cfg.Cooldown = time.Duration(openAITextGuardIntOr(parsed.CooldownMinutes, int(cfg.Cooldown.Minutes()), 1, 1440)) * time.Minute
@@ -553,7 +597,10 @@ type openAITextGuardEvent struct {
 	inputTokens     int
 	cacheReadTokens int
 	bad             bool
-	rl              *RateLimitService
+	// sessionHash 是粘性会话哈希（xxhash，deriveOpenAISessionHashes 的 currentHash）。
+	// 为空表示该请求没有显式会话标识，不参与「同一会话连续慢」判定。
+	sessionHash string
+	rl          *RateLimitService
 }
 
 type openAITextGuardCacheHolder struct {
@@ -773,14 +820,25 @@ func (rt *openAITextGuardRuntime) process(event openAITextGuardEvent) {
 		return
 	}
 	decision := evaluateOpenAITextGuardTrigger(own, params)
+	source := "ttft"
+	dryRun := cfg.DryRun
+	if !decision.Trip {
+		// 账号级规则未命中时，再看「同一会话连续慢」规则。
+		if sessionDecision, ok := rt.evaluateSessionTrip(ctx, cache, event, cfg, sample); ok && sessionDecision.Trip {
+			decision = sessionDecision
+			source = "session"
+			dryRun = cfg.DryRun || cfg.SessionTrip.DryRun
+		}
+	}
 	if !decision.Trip {
 		return
 	}
 
-	if cfg.DryRun {
+	if dryRun {
 		slog.Info("openai_text_guard_would_trip",
 			"account_id", event.accountID,
 			"model", event.model,
+			"source", source,
 			"reason", decision.Reason,
 			"slow_samples", decision.SlowSamples,
 			"total_samples", decision.TotalSamples,
@@ -791,7 +849,61 @@ func (rt *openAITextGuardRuntime) process(event openAITextGuardEvent) {
 	}
 
 	cooldown := openAITextGuardCooldownFor(cfg, openAITextGuardNextTrips(state, nowMs, cfg))
-	rt.trip(ctx, cache, event.rl, event.accountID, event.model, cfg, state, now, cooldown, "ttft", true, decision)
+	if rt.trip(ctx, cache, event.rl, event.accountID, event.model, cfg, state, now, cooldown, source, true, decision) && source == "session" {
+		// 触发成功后清空该会话的连续计数，避免冷却结束后第一条慢样本立刻再次触发。
+		if streakCache, ok := cache.(OpenAITextGuardSessionStreakCache); ok && streakCache != nil {
+			if _, err := streakCache.RecordOpenAITextGuardSessionStreak(ctx, event.accountID, event.model, event.sessionHash, false, int(cfg.SessionTrip.StreakTTL.Seconds())); err != nil {
+				rt.logCacheError("session_streak_reset", err)
+			}
+		}
+	}
+}
+
+// openAITextGuardSessionSlow 判定一条会话样本是否计入「连续慢」计数。
+// ignore=true 表示冷启动豁免样本：既不 +1 也不清零，避免换账号后的第一跳被误判。
+func openAITextGuardSessionSlow(sample OpenAITextGuardSample, cfg openAITextRateLimitGuardSettings) (slow bool, ignore bool) {
+	if sample.Cold && cfg.Fast.ColdTTFT > 0 && int64(sample.TTFTMs) < cfg.Fast.ColdTTFT.Milliseconds() {
+		return false, true
+	}
+	return int64(sample.TTFTMs) >= cfg.SessionTrip.TTFT.Milliseconds(), false
+}
+
+// evaluateSessionTrip 更新「同一会话连续慢」计数并给出判定。
+// 返回 ok=false 表示未启用、无会话标识、缓存不支持或本次样本被豁免，本次不参与判定。
+// 命中时返回的判定与账号级规则共用同一条 trip（最低可用账号保护、冷却槽上限、退避都生效）。
+func (rt *openAITextGuardRuntime) evaluateSessionTrip(
+	ctx context.Context,
+	cache OpenAITextRateLimitGuardCache,
+	event openAITextGuardEvent,
+	cfg openAITextRateLimitGuardSettings,
+	sample OpenAITextGuardSample,
+) (openAITextGuardTriggerDecision, bool) {
+	if !cfg.SessionTrip.Enabled || event.bad || strings.TrimSpace(event.sessionHash) == "" {
+		return openAITextGuardTriggerDecision{}, false
+	}
+	streakCache, ok := cache.(OpenAITextGuardSessionStreakCache)
+	if !ok || streakCache == nil {
+		return openAITextGuardTriggerDecision{}, false
+	}
+	slow, ignore := openAITextGuardSessionSlow(sample, cfg)
+	if ignore {
+		return openAITextGuardTriggerDecision{}, false
+	}
+	streak, err := streakCache.RecordOpenAITextGuardSessionStreak(ctx, event.accountID, event.model, event.sessionHash, slow, int(cfg.SessionTrip.StreakTTL.Seconds()))
+	if err != nil {
+		rt.logCacheError("session_streak", err)
+		return openAITextGuardTriggerDecision{}, false
+	}
+	if streak < cfg.SessionTrip.Consecutive {
+		return openAITextGuardTriggerDecision{}, false
+	}
+	return openAITextGuardTriggerDecision{
+		Trip:         true,
+		Reason:       "session_streak",
+		SlowSamples:  streak,
+		TotalSamples: streak,
+		Slow30:       streak,
+	}, true
 }
 
 // trip 执行一次暂停：cooled 并发上限 → tripped 去重 → state 更新 → 原子写模型级冷却。
@@ -930,7 +1042,7 @@ func openAITextGuardEventModel(account *Account, requestedModel string) string {
 
 // observeOpenAITextRateLimitUsage 记录一次成功请求的样本（RecordUsage hook）。
 // 请求路径上只做常量级判断与入队，不访问 Redis。
-func (s *OpenAIGatewayService) observeOpenAITextRateLimitUsage(account *Account, result *OpenAIForwardResult) {
+func (s *OpenAIGatewayService) observeOpenAITextRateLimitUsage(account *Account, result *OpenAIForwardResult, sessionID string) {
 	if s == nil || s.rateLimitService == nil || account == nil || result == nil {
 		return
 	}
@@ -947,6 +1059,11 @@ func (s *OpenAIGatewayService) observeOpenAITextRateLimitUsage(account *Account,
 	if model == "" {
 		return
 	}
+	// 与调度器粘性会话同一个哈希（xxhash currentHash），保证按会话维度计数一致。
+	sessionHash := ""
+	if trimmed := strings.TrimSpace(sessionID); trimmed != "" {
+		sessionHash, _ = deriveOpenAISessionHashes(trimmed)
+	}
 	openAITextGuard.enqueue(openAITextGuardEvent{
 		accountID:       account.ID,
 		model:           model,
@@ -954,6 +1071,7 @@ func (s *OpenAIGatewayService) observeOpenAITextRateLimitUsage(account *Account,
 		ttftMs:          *result.FirstTokenMs,
 		inputTokens:     result.Usage.InputTokens,
 		cacheReadTokens: result.Usage.CacheReadInputTokens,
+		sessionHash:     sessionHash,
 		rl:              s.rateLimitService,
 	})
 }
