@@ -398,7 +398,7 @@ docker exec -i sub2api-db-postgres psql -U sub2api -d sub2api -c \
 
 ---
 
-## 11. 2026-12-22 v4：同一会话连续慢触发（代码已实现，未部署，默认关闭）
+## 11. 2026-12-22 v4：同一会话连续慢触发（已上线并启用）
 
 ### 11.1 背景与问题
 
@@ -451,7 +451,7 @@ docker exec -i sub2api-db-postgres psql -U sub2api -d sub2api -c \
 - `backend/internal/service/openai_gateway_usage.go`：hook 调用多传 `input.SessionID`（仍是 1 行）。
 - 测试：`backend/internal/repository/temp_unsched_cache_text_guard_session_test.go`（miniredis：自增/清零/隔离/无效入参/TTL/哈希 key）、`backend/internal/service/openai_text_ratelimit_guard_session_test.go`（配置默认与覆盖、取值夹取、冷启动豁免）。
 
-### 11.6 本地验证（未构建镜像、未部署）
+### 11.6 上线前本地验证
 
 - `GOFLAGS=-mod=mod GOPROXY=off go build ./...` 通过；`go vet ./internal/service/ ./internal/repository/` 通过。
 - `GOFLAGS=-mod=mod GOPROXY=off go test ./internal/repository/ ./internal/service/ -count=1` 全量通过。
