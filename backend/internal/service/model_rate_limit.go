@@ -131,6 +131,7 @@ var modelRateLimitDiagnosticReasonPrefixes = []string{
 	clineCreditsReason,
 	commandCodeSpendLimitReason,
 	bedrockThrottlingReason,
+	modelIntegrityCandyGuardReason,
 }
 
 // normalizeModelRateLimitDiagnosticReason 把持久化 reason 收敛到受控集合：
@@ -200,6 +201,10 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		if walletKey := clineWalletRateLimitKey(modelKey); walletKey != "" {
 			keys = append(keys, walletKey)
 		}
+	}
+	// 模型指纹公开页 #26 的糖果题守卫（任何平台都认这个 account × model scope）。
+	if scope := modelIntegrityCandyGuardScope(requestedModel); scope != "" {
+		keys = append(keys, scope)
 	}
 	return keys
 }

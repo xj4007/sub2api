@@ -191,6 +191,8 @@ func (s *RateLimitService) HandleOpenAIDegradeGuardRequest(ctx context.Context, 
 		return s.handleOpenAIDegradeGuardReport(ctx, cfg, req)
 	case "report_unreachable":
 		return s.handleOpenAIDegradeGuardUnreachable(ctx, cfg, req)
+	case "report_candy":
+		return s.handleModelIntegrityCandyGuardReport(ctx, cfg, req)
 	default:
 		return OpenAIDegradeGuardResult{}, fmt.Errorf("unknown openai degrade guard action: %s", req.Action)
 	}

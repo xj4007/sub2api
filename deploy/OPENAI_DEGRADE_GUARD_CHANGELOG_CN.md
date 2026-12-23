@@ -84,3 +84,9 @@ sub2api 后端 guard 接口，让检测结果可以自动停止该 `账号 × �
 - 沿用最低可用账号保护、dry_run、已 held 刷新；`reason` 只接受 `HTTP nnn` / `timeout` / `connection` / `non_json` / `too_large` / `bad_response` / `error`，其余收敛为 `error`。
 - 恢复：每 10 分钟指纹复检，`expected` 即释放；复检仍 `error` 时脚本会刷新不可达停调。
 - 代码：`backend/internal/service/openai_degrade_guard.go`、`backend/internal/service/openai_degrade_guard_unreachable_test.go`。
+
+## 8. 2026-12-23：模型指纹 #26 糖果题守卫（report_candy）
+
+- 新 action `report_candy`（`account_id`、`model`、`verdict` = fail | pass）→ `handleModelIntegrityCandyGuardReport`：`model_integrity_candy_guard:<model>` 的独立 account×model scope，写 `accounts.extra.model_rate_limits`（不写 `schedulable`）；不设最低可用账号保护。
+- `modelRateLimitKeysForRequest` 对所有平台 append `model_integrity_candy_guard:<requestedModel>`，让 deepseek 平台的账号也会被 `IsSchedulableForModelWithContext` 挡到（只挡该型号）。
+- fail：SetModelRateLimit，TTL=hold_ttl_seconds（86400），reason `model_integrity_candy_guard:answer!=21`；已 held 刷新。pass：ClearModelRateLimit。详见 `deploy/MODEL_INTEGRITY_PAGE_CHANGELOG_CN.md` §23。

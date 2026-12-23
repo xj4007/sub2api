@@ -606,3 +606,33 @@ node --check /tmp/mi-check.js
 - 五台逐台备份 → 拉取 → 写新 Digest override → 只重建 `sub2api` → 核对：全部 `running/healthy`、重启 0、`/health` 200。backup：`20261221T150818Z / 150837Z / 150901Z / 150922Z / 150947Z`。
 - 回滚用前一版（含 v2）：`xj4007/sub2api@sha256:d9dfbd086a8ae50dfa3f85270c763326e0f7cdbfdc40240f210b975767be60a5`。
 - 脚本备份：`/tmp/check.py.bak-20261221-echo`；页面备份：`/tmp/model-integrity.html.bak-20261221-samples`。
+
+
+## 23. 其他分组并入 10 分钟主巡检 + #26 糖果题停调（2026-12-23 21:4x–22:3x）
+
+### 23.1 用户确认的规则
+
+1. 其他非 OpenAI 分组与 #5 同频：每 10 分钟主任务用相同的「最近 3 分钟有真实成功请求」窗口，窗口内被请求到的**所有账号**都测，三项全做（指纹 + 糖果题 + 鹈鹕图）。
+2. 取消其他分组的 60 分钟冷却与独立小时触发。
+3. 仅 `DeepSeek官Key7折` #26：糖果题**明确答错**（有答案且 ≠21）→ 暂停该账号 × `deepseek-flash` 的调度；之后每 10 分钟只复检糖果题，答 21 即恢复（unknown/error 不算停调）；不设最低可用账号保护。
+4. 除 #26 外其他分组仍仅展示、不停调；页面「30 分钟内有请求才显示该分组」的显示规则不变。
+
+### 23.2 代码
+
+- `check.py`：删掉 `GROUP_TEST_COOLDOWN_SECONDS` 与 `select_group_pairs`；新增 `group_tests_due(window_minutes)`、`build_group_test_jobs(window_minutes)`——按 `query_group_activity(--window-minutes)`（默认 3 分钟，和 #5 同窗）的每个 (group, account, model) 生成 fingerprint/candy/pelican 三个 job（不再只挑 1 个账号、不再冷却）；主任务 `do_scan` 轮调用 `group_tests_due(args.window_minutes)` 后 spawn，并把 `--window-minutes` 传给子进程。
+- #26 糖果题守卫（脚本侧）：`query_candy_guard_held()` 读 `accounts.extra.model_rate_limits` 的 `model_integrity_candy_guard:<model>`；`apply_candy_guard_result()` 正常轮 state==fail 且有 answer → `report_candy` verdict=fail；state==pass → verdict=pass/释放；复检轮非 pass 也发 fail 刷新；unknown/error 正常轮不调用。已 held 的 #26 账号从三项里排除，只生成 candy recheck job（`_candy_recheck=True`）。
+- #26 糖果题守卫（后端）：新文件 `backend/internal/service/model_integrity_candy_guard.go`，scope `model_integrity_candy_guard:<model>`；`modelRateLimitKeysForRequest` 对所有平台 append 该 scope（deepseek 账号的 `IsSchedulableForModelWithContext` 也命中）；`HandleOpenAIDegradeGuardRequest` 新 case `report_candy` → `handleModelIntegrityCandyGuardReport`：verdict fail → SetModelRateLimit TTL=cfg.HoldTTLSeconds、reason `model_integrity_candy_guard:answer!=21`（已 held 刷新）；pass → ClearModelRateLimit（released）。不设最低可用账号保护；dry_run / 开关 / token 复用 openai_degrade_guard 配置。
+- 新 Go 测试 `model_integrity_candy_guard_test.go`（scope 只挡 deepseek-flash、hold/refresh/release、dry-run、无最低可用保护）；脚本离线测试 `/tmp/test_check_group10.py`。
+
+### 23.3 验证
+
+- `go test ./internal/service -count=1` 全量通过（171.7s）；`go build ./...`、`go vet ./internal/service/` 通过。
+- 本地镜像端到端（临时 PG/Redis + 新镜像）：`report_candy` fail → account extra `model_rate_limits["model_integrity_candy_guard:deepseek-flash"]`，reset 24 小时后；pass → 清空；错 token 403。
+- 22:16 轮（新脚本已生效、后端未部署）：分组 21 同一轮跑完整三项（fingerprint + candy + pelican），确认新 10 分钟窗口选择生效。
+
+### 23.4 部署
+
+- 镜像：`xj4007/sub2api:dev-main-2e26af600-group10-20261223T140224Z`，Digest `sha256:880867894bfcd9d2e2e01505c66e0e6caf0914cb18d665fd7094a5a4ab3e98ee`；从 HEAD `2e26af600` 的干净 worktree + 本次 4 个文件构建。
+- 前一版（回滚）：`xj4007/sub2api@sha256:3d36976a8bb51bc5e93d043a94db6e8cd9a45017e11de44ce163c3366ba8af9f`（text guard v4）。
+- 五台逐台：App-2 backup `20261223T142133Z`、App-11 `142200Z`、App-13 `142252Z`、App-14 `142330Z` 成功，均 running/healthy、restarts 0、`/health` 200。App-12（107.149.99.122:23353）22:22:37 起 SSH 连接超时（从构建机与 App-11/13/14 探测均不通），本轮未能更新，待恢复后重试。
+- 脚本备份：`/tmp/check.py.bak-20261223-group10`；README 备份 `/tmp/README.md.bak-20261223-group10`。
