@@ -631,6 +631,7 @@ node --check /tmp/mi-check.js
 - 22:16 轮（新脚本已生效、后端未部署）：分组 21 同一轮跑完整三项（fingerprint + candy + pelican），确认新 10 分钟窗口选择生效。
 - 22:35 轮（新镜像部署后）：同一轮出现 3 个账号的三项任务——分组 21 的 1006 / 1115 两个账号（旧逻辑只会挑 1 个）与分组 26 的 1132（三项全跑）；分组 26 糖果题 pass 21，`candy_guard` 返回 noop。
 - 生产 `report_candy` 现场：account 1132 fail → `hold_applied`，`query_candy_guard_held()` 出现 `(1132, deepseek-flash, model_integrity_candy_guard:answer!=21)`；pass → `released`，held 清空。
+- 22:45 轮（线上真触发）：分组 26 的 1067/1132/1136 三个请求账号三项全跑（全账号）；1132 糖果题答 29 → `candy_guard.action=hold_applied`，`query_candy_guard_held()` = `(1132, deepseek-flash, model_integrity_candy_guard:answer!=21)`。23:02 轮：1132 只出现 candy recheck（未再跑指纹/鹈鹕图），答 21 → `released`，held 清空 → 恢复调度。
 
 ### 23.4 部署
 
