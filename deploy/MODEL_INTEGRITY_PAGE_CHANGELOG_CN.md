@@ -672,4 +672,6 @@ node --check /tmp/mi-check.js
 - 用户指出顶部说明「其中 #26 的糖果题答错会暂停该型号调度」里的 #26 要改为分组名称。
 - 页面：顶部说明改为 `<span id="candyGuardGroupName">该分组</span>`，新增 `updateCandyGuardGroupName()` 在每次快照加载后从 `snapshot.groups` 中 id=26 的 `name` 填名字（改名自动跟随；快照无该分组时显示「该分组」）。
 - 验证：jsdom `test_page_held.js` 确认顶部说明显示分组名（测试快照名 `DeepSeek官Key7折`）、不再出现 `#26`；`test_page_12h.js` 通过。
-- 镜像：待填。
+- 镜像：`xj4007/sub2api:dev-main-b162049e1-gname-20261224T040559Z`，Digest `sha256:00fe4f90d6a717fd1265359afbd221adb0deb53cd8c782729c5c5634f5d95915`，提交 `b162049e1`；前版 `sha256:f13f14ca7c8399b58f4ad7bc6059c9fc2e181cca4bb60f0c4fc880274ea1ec9f`。
+- 已更新 App-2 backup `20261224T041325Z`、App-11 `041349Z`、App-13 `041426Z`、App-14 `041446Z`，running/healthy、restarts 0、`/health` 200；App-12 仍 SSH 超时未更新。
+- 生产验证：页面顶部显示「其中 Deepseek官Key 6折 的糖果题答错会暂停该型号调度…」，不再出现 `#26`（分组名由快照 `groups[].name` 动态填入）。
