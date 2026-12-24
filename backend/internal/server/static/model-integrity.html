@@ -185,6 +185,19 @@ body {
   display: none;
 }
 .summary-bar .action-note.visible { display: block; }
+.guard-hold-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--red);
+  background: var(--red-bg);
+  border: 1px solid var(--red-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
 
 /* Model card */
 .model-card {
@@ -577,7 +590,7 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
     <span class="notice-icon">🛡️</span>
     <div>
       <strong>检测对象：用户实际请求过的账号。</strong>
-      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，答案与绘图仅作展示；连续 3 次请求失败且账号已无法响应时，会暂停该账号的调度并自动复检。其他分组只在有人请求时检测，结果仅展示、不停调。
+      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。固定 OpenAI 板块的糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，答案与绘图仅作展示；连续 3 次请求失败且账号已无法响应时，会暂停该账号的调度并自动复检。其他分组只在有人请求时检测；其中 #26 的糖果题答错会暂停该型号调度（每 10 分钟复测，答 21 后恢复），其他分组仅展示、不停调。
     </div>
   </div>
 
@@ -631,6 +644,7 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
 (function() {
   const API_URL = '/api/v1/public/model-integrity';
   const REFRESH_INTERVAL = 60000; // 60s
+  const CANDY_GUARD_GROUP_ID = '26'; // DeepSeek官Key7折：糖果题答错会暂停该型号调度
   let snapshot = null;
   let refreshTimer = null;
   let expandedCards = {};
@@ -964,13 +978,20 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
         ${renderPelicanStrip(pelican, groupId, model)}
       </div>`);
     }
+    const isCandyGuardGroup = String(groupId) === CANDY_GUARD_GROUP_ID;
+    const extraTitleNote = isCandyGuardGroup
+      ? `近 ${windowHours} 小时 · 糖果题答错会暂停该型号调度，复测答 21 后恢复`
+      : `近 ${windowHours} 小时 · 仅展示，不影响账号调度`;
+    const extraDetailNote = isCandyGuardGroup
+      ? '有人请求时随每 10 分钟主任务检测；糖果题答错会暂停该型号调度，每 10 分钟复测糖果题，答对 21 后自动恢复；图片按需加载，点开大图后可用 ←/→ 切换。'
+      : 'OpenAI 固定板块每小时每个型号抽测 1 个近期活跃账号；其他分组在有人请求时随每 10 分钟主任务检测。图片按需加载，点开大图后可用 ←/→ 切换。';
     return `<section class="extra-tests">
-      <div class="extra-tests-title"><strong>扩展测试</strong><span>近 ${windowHours} 小时 · 仅展示，不影响账号调度</span></div>
+      <div class="extra-tests-title"><strong>扩展测试</strong><span>${extraTitleNote}</span></div>
       ${blocks.join('')}
       <details class="extra-details"><summary>题目与说明</summary>
         <pre>${escHtml(CANDY_QUESTION)}</pre>
         <pre>${escHtml(PELICAN_QUESTION)}</pre>
-        <div class="extra-note">每小时每个型号抽测 1 个近期活跃账号；图片按需加载，点开大图后可用 ←/→ 切换。</div>
+        <div class="extra-note">${extraDetailNote}</div>
       </details>
     </section>`;
   }
@@ -1181,7 +1202,7 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
         <span class="item">置信度 <strong>${formatPercent(m.confidence)}</strong></span>
         <span class="item">有效样本 <strong>${m.used_outputs}/${m.expected_output}</strong></span>
         ${m.calibrated ? '<span class="item" style="color:var(--green)">✓ 已校准</span>' : ''}
-        ${m.held && group.fixed ? '<span class="item" style="color:var(--red)">⏸ 已暂停调度</span>' : ''}
+        ${m.held ? `<span class="item" style="color:var(--red)">⏸ ${group.fixed ? '已暂停调度' : '已有账号暂停调度（糖果题复测答 21 后恢复）'}</span>` : ''}
       </div>
       <div class="card-sub" style="padding-top:0;font-size:12px;color:var(--text-muted)">
         <span>账号池 ${m.pool_size} 个</span>
@@ -1211,15 +1232,23 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
   function renderGroupSection(group, windowHours) {
     const fixed = !!group.fixed;
     const models = group.models || [];
+    const isCandyGuardGroup = !fixed && String(group.id) === CANDY_GUARD_GROUP_ID;
     const meta = fixed
       ? '固定检测 · 指纹不符自动停调并复检'
-      : '有人请求时才检测 · 仅展示 · 不停调' + (group.last_request_at ? ' · 最近请求 ' + formatTime(group.last_request_at) : '');
+      : (isCandyGuardGroup
+          ? '有人请求时才检测 · 糖果题答错暂停该型号调度 · 复测答 21 后恢复'
+          : '有人请求时才检测 · 仅展示 · 不停调') + (group.last_request_at ? ' · 最近请求 ' + formatTime(group.last_request_at) : '');
+    const heldModels = models.filter(m => m.held).length;
+    const heldNote = isCandyGuardGroup && heldModels > 0
+      ? '<div class="guard-hold-note">⏸ 当前有账号因糖果题未答 21 被暂停调度；每 10 分钟复测糖果题，答对 21 后自动恢复。</div>'
+      : '';
     const cards = models.map(m => renderModelCard(m, group.history || {}, windowHours, group)).join('');
     return `<section class="group-section ${fixed ? 'fixed' : 'other'}" data-group-id="${escAttr(group.id)}">
       <div class="group-head">
         <div class="group-title"><span class="group-icon">${fixed ? '🛡️' : '📡'}</span><span>${escHtml(group.name || (fixed ? 'OpenAI' : '分组'))}</span></div>
         <div class="group-meta">${meta}</div>
       </div>
+      ${heldNote}
       ${fixed ? renderGroupSummary(models) + renderLegend(models) : ''}
       ${cards}
     </section>`;

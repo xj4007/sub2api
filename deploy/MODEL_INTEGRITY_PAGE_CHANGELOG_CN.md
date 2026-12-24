@@ -639,3 +639,27 @@ node --check /tmp/mi-check.js
 - 前一版（回滚）：`xj4007/sub2api@sha256:3d36976a8bb51bc5e93d043a94db6e8cd9a45017e11de44ce163c3366ba8af9f`（text guard v4）。
 - 五台逐台：App-2 backup `20261223T142133Z`、App-11 `142200Z`、App-13 `142252Z`、App-14 `142330Z` 成功，均 running/healthy、restarts 0、`/health` 200。App-12（107.149.99.122:23353）22:22:37 起 SSH 连接超时（从构建机与 App-11/13/14 探测均不通），本轮未能更新，待恢复后重试。
 - 脚本备份：`/tmp/check.py.bak-20261223-group10`；README 备份 `/tmp/README.md.bak-20261223-group10`。
+
+
+## 24. #26 卡片暂停调度提示（2026-12-24 10:2x–10:5x）
+
+### 24.1 需求
+
+用户看到 #26 有多轮糖果题答案 29，但检测页没有像 #5 那样的「暂停调度」提示，要求在卡片上补上。
+
+### 24.2 改动
+
+- 脚本 `check.py`：`build_public_snapshot` 在构建出 out_groups 后、保存状态前，若可见分组含 #26，就调用 `query_candy_guard_held()`，把当前仍被停调的型号在对应型号报告上置 `held = true`（只给 boolean，不暴露账号）；已恢复的置 `false`；查询失败只记 stderr 并沿用上一轮值。
+- 页面：原来只对固定分组显示的 `m.held` 标记改为对所有分组生效；#26 卡片显示「⏸ 已有账号暂停调度（糖果题复测答 21 后恢复）」，分组顶部在有任何型号 held 时显示红色提示条「⏸ 当前有账号因糖果题未答 21 被暂停调度；每 10 分钟复测糖果题，答对 21 后自动恢复。」
+- 文案修正：#26 分组 meta 改为「有人请求时才检测 · 糖果题答错暂停该型号调度 · 复测答 21 后恢复」；#26 扩展测试标题/底部说明改为糖果题停调口径；顶部说明补上 #26 例外。其它分组仍显示「仅展示 · 不停调」。
+- 后端白名单未改（沿用已有 `held` 字段，不需要新字段）。
+
+### 24.3 验证
+
+- 脚本单测 `/tmp/test_candy_heldflag.py`：mock `query_candy_guard_held()` 有 hold → #26 型号 `held=true`；无 hold → `held=false`；公开输出不含 `account_id`；查询失败沿用上一轮。
+- 页面单测 `/tmp/test_page_held.js` + 无头 Chromium 截图：held 时组级红色提示条、卡片红字、分组 meta 与扩展测试说明均出现；非 #26 组不显示停调提示；无 hold 时不显示。
+- 既有 `/tmp/test_check_group10.py`、`/tmp/test_check_12h.py`、`/tmp/test_page_12h.js` 均通过。
+
+### 24.4 部署
+
+- 页面在 Go embed 内，需要重建镜像。待部署。
