@@ -662,4 +662,6 @@ node --check /tmp/mi-check.js
 
 ### 24.4 部署
 
-- 页面在 Go embed 内，需要重建镜像。待部署。
+- 页面在 Go embed 内，已重建镜像：`xj4007/sub2api:dev-main-0839643e7-held-20261224T023540Z`，Digest `sha256:f13f14ca7c8399b58f4ad7bc6059c9fc2e181cca4bb60f0c4fc880274ea1ec9f`；提交 `0839643e7`。前版 `sha256:880867894bfcd9d2e2e01505c66e0e6caf0914cb18d665fd7094a5a4ab3e98ee`。
+- 五台逐台：App-2 backup `20261224T024414Z`、App-11 `024429Z`、App-13 `024511Z`、App-14 `024538Z` 成功，running/healthy、restarts 0、`/health` 200、页面 HTML 含 `guard-hold-note` 与新文案；App-12（107.149.99.122:23353）仍 SSH 超时（10:45 再次失败），未更新。
+- 生产实测：临时在 1132 上 `report_candy fail` → 推送快照得到 #26 型号 `held=true`，页面显示红色提示条「当前有账号因糖果题未答 21 被暂停调度…」及卡片红字；随后 `report_candy pass` → 推送后 `held=false`，页面提示消失。测试已释放，无残留停调。
