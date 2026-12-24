@@ -590,7 +590,7 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
     <span class="notice-icon">🛡️</span>
     <div>
       <strong>检测对象：用户实际请求过的账号。</strong>
-      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。固定 OpenAI 板块的糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，答案与绘图仅作展示；连续 3 次请求失败且账号已无法响应时，会暂停该账号的调度并自动复检。其他分组只在有人请求时检测；其中 #26 的糖果题答错会暂停该型号调度（每 10 分钟复测，答 21 后恢复），其他分组仅展示、不停调。
+      只有被真实请求命中的账号才会被抽检，确保您使用的账号不降智；无实时请求时每 <span id="idleInterval">60</span> 分钟定时抽检。固定 OpenAI 板块的糖果题与鹈鹕图每小时各抽测 1 个近期活跃账号，答案与绘图仅作展示；连续 3 次请求失败且账号已无法响应时，会暂停该账号的调度并自动复检。其他分组只在有人请求时检测；其中 <span id="candyGuardGroupName">该分组</span> 的糖果题答错会暂停该型号调度（每 10 分钟复测，答 21 后恢复），其他分组仅展示、不停调。
     </div>
   </div>
 
@@ -1003,6 +1003,14 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
     return [{ id: 0, name: 'OpenAI', platform: 'openai', fixed: true, models: snapshot.models || [], history: snapshot.history || {} }];
   }
 
+  // 顶部说明里的 #26 用分组当前名称（随快照动态更新，改名自动跟随）。
+  function updateCandyGuardGroupName() {
+    const node = document.getElementById('candyGuardGroupName');
+    if (!node) return;
+    const group = snapshotGroups().find(item => String(item.id) === CANDY_GUARD_GROUP_ID);
+    node.textContent = (group && group.name) ? group.name : '该分组';
+  }
+
   function svgDataURL(svg) {
     // SVG 在 <img> 中渲染：不执行脚本，也不把上游标记注入页面 DOM。
     const bytes = new TextEncoder().encode(svg);
@@ -1348,6 +1356,7 @@ button.pelican-thumb:hover:not(.expired) { border-color: var(--accent); }
           document.getElementById('intervalInfo').textContent = '';
         } else {
           snapshot = json.data;
+          updateCandyGuardGroupName();
           document.getElementById('lastUpdate').textContent = '最近更新 ' + formatTimeFull(snapshot.generated_at);
           document.getElementById('intervalInfo').textContent = '指纹每 ' + (snapshot.interval_min || 10)
             + ' 分钟检测 · 无请求时每 ' + (snapshot.idle_interval_min || 60) + ' 分钟抽检 · 糖果题/鹈鹕图每小时'

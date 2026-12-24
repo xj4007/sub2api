@@ -665,3 +665,11 @@ node --check /tmp/mi-check.js
 - 页面在 Go embed 内，已重建镜像：`xj4007/sub2api:dev-main-0839643e7-held-20261224T023540Z`，Digest `sha256:f13f14ca7c8399b58f4ad7bc6059c9fc2e181cca4bb60f0c4fc880274ea1ec9f`；提交 `0839643e7`。前版 `sha256:880867894bfcd9d2e2e01505c66e0e6caf0914cb18d665fd7094a5a4ab3e98ee`。
 - 五台逐台：App-2 backup `20261224T024414Z`、App-11 `024429Z`、App-13 `024511Z`、App-14 `024538Z` 成功，running/healthy、restarts 0、`/health` 200、页面 HTML 含 `guard-hold-note` 与新文案；App-12（107.149.99.122:23353）仍 SSH 超时（10:45 再次失败），未更新。
 - 生产实测：临时在 1132 上 `report_candy fail` → 推送快照得到 #26 型号 `held=true`，页面显示红色提示条「当前有账号因糖果题未答 21 被暂停调度…」及卡片红字；随后 `report_candy pass` → 推送后 `held=false`，页面提示消失。测试已释放，无残留停调。
+
+
+## 25. #26 顶部说明改分组名称（2026-12-24 12:0x）
+
+- 用户指出顶部说明「其中 #26 的糖果题答错会暂停该型号调度」里的 #26 要改为分组名称。
+- 页面：顶部说明改为 `<span id="candyGuardGroupName">该分组</span>`，新增 `updateCandyGuardGroupName()` 在每次快照加载后从 `snapshot.groups` 中 id=26 的 `name` 填名字（改名自动跟随；快照无该分组时显示「该分组」）。
+- 验证：jsdom `test_page_held.js` 确认顶部说明显示分组名（测试快照名 `DeepSeek官Key7折`）、不再出现 `#26`；`test_page_12h.js` 通过。
+- 镜像：待填。
