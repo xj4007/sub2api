@@ -2,7 +2,7 @@
 
 本文档记录 2026-12-18 新增的“OpenAI 缓存命中守卫”功能：按同一 session 前 10 次请求累计缓存命中率低于 80% 时，自动把 OpenAI 账号置为不可调度（`accounts.schedulable=false`），需要人工验证后手动开启。
 
-> 当前状态：线上运行 v2 账号级口径（`mode=account_v2`，2026-12-21 启用，见 §9.6/§9.7），镜像 `sha256:00fe4f90…`（2026-12-26 查询）；共享 Redis `openai_cache_guard:config` 现为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400,"mode":"account_v2","account_window_seconds":604800,"account_session_cap":20,"account_min_samples":50,"account_min_sessions":5,"account_min_cache_hit_rate":0.85,"account_low_hit_rate":0.8,"account_min_low_fraction":0.2,"idle_gap_seconds":600,"confirm_seconds":21600,"temp_unsched_seconds":1800,"eval_interval_seconds":60}`。**§10 的 burst 规则（会话连续异常 → 30 分钟临时停调循环）代码已实现并测试，尚未构建镜像、尚未部署、尚未写入 Redis 配置。**
+> 当前状态：线上运行 v2 账号级口径 + **§10 burst 规则（2026-12-26 16:08 起在四台服务器生效；App-12 不可达未更新）**。镜像 `xj4007/sub2api@sha256:a124c2aaea3adb7df2f6abc11b9f784cd904cc73ceefd4c94775235b5c419ec0`（提交 `78c20a374`，干净工作树构建）；共享 Redis `openai_cache_guard:config` 现为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400,"mode":"account_v2","account_window_seconds":604800,"account_session_cap":20,"account_min_samples":50,"account_min_sessions":5,"account_min_cache_hit_rate":0.85,"account_low_hit_rate":0.8,"account_min_low_fraction":0.2,"idle_gap_seconds":600,"confirm_seconds":21600,"temp_unsched_seconds":1800,"eval_interval_seconds":60,"account_hard_stop_enabled":false,"burst_enabled":true,"burst_dry_run":false,"burst_turns":10,"burst_min_uncached_tokens":8000,"burst_max_hit_rate":0.8,"burst_temp_unsched_seconds":1800,"burst_min_available_accounts":3}`。
 
 ## 1. 需求与判定口径
 
@@ -265,7 +265,7 @@ git show --stat ef58fe56b   # 文档：缓存守卫 UA 一致化上线记录
 
 ---
 
-## 10. 2026-12-26 v3 burst：会话连续异常 → 账号 30 分钟临时停调循环（已实现并测试，**未部署**）
+## 10. 2026-12-26 v3 burst：会话连续异常 → 账号 30 分钟临时停调循环（已上线四台，App-12 不可达未更新）
 
 ### 10.1 背景（2026-12-26 线上数据，14:12:44 之前）
 
@@ -342,6 +342,24 @@ git show --stat ef58fe56b   # 文档：缓存守卫 UA 一致化上线记录
 - 每次切账号要付一次全量未命中（该会话 4–5 万 token），远小于每轮 1.6 万 × 轮数。
 - 只在达到阈值的那一轮触发一次并归零；同一会话在停调期内继续异常不会重复写库。
 
-### 10.8 部署状态
+### 10.8 部署与启用记录（2026-12-26）
 
-- **未构建镜像、未部署、未写入 Redis 配置**；线上仍只有 v2 账号级口径。部署前需要确认：是否同时把 `account_hard_stop_enabled` 设为 false（按用户 2026-12-26 的选择"不硬停，一直循环"建议设为 false）。
+- 代码提交 `78c20a374`（`feat(openai): add burst cache guard with 30-minute temp pause loop`），已推送 `origin/dev-main`。
+- 镜像：Tag `xj4007/sub2api:dev-main-78c20a374f95-20261226T075024Z`，Digest `sha256:a124c2aaea3adb7df2f6abc11b9f784cd904cc73ceefd4c94775235b5c419ec0`。
+  - 用 `git worktree` 的**干净工作树**（只含 `78c20a374`，不含本机未提交的网关改动）构建；二进制内已核对含 `openai_cache_guard_burst_temp_unsched` / `openai_cache_guard_burst_would_pause` / `burst_min_uncached_tokens` / `account_hard_stop_enabled` / `openai_cache_guard:burst:sess:`（吸取 2026-12-21 漏带 v2 的教训）。
+  - 本地隔离 Compose（`sub2api-local-verify-20261226-burst`，127.0.0.1:18098）：`running/healthy`、`/health` `{"status":"ok"}`、`/healthy` 200、首页 200；写入合并后的新配置 35 秒后无 `openai_cache_guard_config_invalid`；验证后清理。
+  - 已推送 Docker Hub 并 fresh pull 核对 Digest。
+- 四台业务服务器逐台更新（`00fe4f90…` → `a124c2ae…`，备份 `.env`/`data/config.yaml`/旧镜像记录 → digest override → pull → 只 force-recreate sub2api → 核对 image/id/health）：
+
+```text
+43.173.102.239（App-2）    更新成功，backup 20261226T080526Z
+154.21.198.41（App-11）    更新成功，backup 20261226T080542Z
+104.233.150.24（App-13）   更新成功，backup 20261226T080609Z
+186.244.211.15（App-14）   更新成功，backup 20261226T080628Z
+```
+
+  四台均 `running/healthy`、restarts 0、image/id 为新 Digest、本机与公网 `/health` 200。
+- **App-12（107.149.99.122）未更新**：2026-12-26 15:50 起 ping/SSH 23353/8080 全部超时，公网 `/health` 无响应；`cn-1.sub2api.xhm.gd.cn` 已不再解析到该 IP（只剩 104.233.150.24 / 186.244.211.15 / 154.21.198.41）。**该机恢复后必须先更新到本镜像**：旧二进制会忽略 `account_hard_stop_enabled` 与 burst 字段（v2 硬停仍生效、burst 不生效）。
+- 启用（16:08，四台更新完成后）：共享 Redis `openai_cache_guard:config` 在原 v2 配置基础上合并写入 `account_hard_stop_enabled=false`、`burst_enabled=true`、`burst_dry_run=false`、`burst_turns=10`、`burst_min_uncached_tokens=8000`、`burst_max_hit_rate=0.8`、`burst_temp_unsched_seconds=1800`、`burst_min_available_accounts=3`（原有字段全部保留），已回读确认。
+- 验证（16:09）：四台无 `openai_cache_guard_config_invalid` / `openai_cache_guard_cache_error`；Redis 已出现 `openai_cache_guard:burst:sess:*` 键（首轮冷启动 `run=0`）；1142/1140 仍 `schedulable=true`，历史 v2 临时停调已到期。
+- 回滚：把 `burst_enabled` 改回 false（30 秒内生效），`account_hard_stop_enabled` 按需改回 true；镜像回滚用上一版 Digest `sha256:00fe4f90d6a717fd1265359afbd221adb0deb53cd8c782729c5c5634f5d95915`。
