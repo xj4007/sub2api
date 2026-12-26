@@ -2,7 +2,7 @@
 
 本文档记录 2026-12-18 新增的“OpenAI 缓存命中守卫”功能：按同一 session 前 10 次请求累计缓存命中率低于 80% 时，自动把 OpenAI 账号置为不可调度（`accounts.schedulable=false`），需要人工验证后手动开启。
 
-> 当前状态：**2026-12-18 晚已随 `8582db523e65` 镜像上线五台业务服务器并已启用**（UA 一致性修复版）。镜像 Tag `xj4007/sub2api:dev-main-8582db523e65-20261218T135056Z`，Digest `sha256:1f16d414820163b10b99fbb06037c70ba4f0b1b27bce887ae091b0c59a58d082`；共享 Redis `openai_cache_guard:config` 已设置为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400}`。
+> 当前状态：线上运行 v2 账号级口径（`mode=account_v2`，2026-12-21 启用，见 §9.6/§9.7），镜像 `sha256:00fe4f90…`（2026-12-26 查询）；共享 Redis `openai_cache_guard:config` 现为 `{"enabled":true,"dry_run":false,"group_ids":[5],"sample_requests":10,"min_cache_hit_rate":0.8,"min_prompt_tokens":1024,"session_ttl_seconds":86400,"mode":"account_v2","account_window_seconds":604800,"account_session_cap":20,"account_min_samples":50,"account_min_sessions":5,"account_min_cache_hit_rate":0.85,"account_low_hit_rate":0.8,"account_min_low_fraction":0.2,"idle_gap_seconds":600,"confirm_seconds":21600,"temp_unsched_seconds":1800,"eval_interval_seconds":60}`。**§10 的 burst 规则（会话连续异常 → 30 分钟临时停调循环）代码已实现并测试，尚未构建镜像、尚未部署、尚未写入 Redis 配置。**
 
 ## 1. 需求与判定口径
 
@@ -262,3 +262,86 @@ git show --stat ef58fe56b   # 文档：缓存守卫 UA 一致化上线记录
 - 处置：17:37 Redis 先改 `dry_run:true` 止住 v1 自动停号；随后提交 `168f79dca`（v2 四个文件 + `openai_cache_guard.go` + 本文档），构建镜像 Tag `dev-main-168f79dca-20261221T094114Z` / Digest `sha256:d9dfbd086a8ae50dfa3f85270c763326e0f7cdbfdc40240f210b975767be60a5`，五台逐台 pull + 写 digest override + `force-recreate sub2api`（App-2 17:51、App-11 17:52、App-12 17:52、App-13 17:53、App-14 17:54），均 running/healthy、restarts 0、`/health` 200、二进制含 `account_v2`。
 - 17:55 Redis 恢复 `dry_run=false`，v2 重新采样（1102 当小时桶持续增长），无 v2 临时停调或硬停。
 - 已知限制：每会话 20 笔封顶记在 `openai_cache_guard:v2:sess:*`（TTL 7 天），长会话用满后不再计入窗口。1123 当前活跃会话 `acct_n` 分别为 46 和 555，均已封顶，因此它暂时没有新样本、也不会被评估——这只会让守卫对该账号变盲，不会造成误停。若要恢复长会话的检测能力，需要把封顶改成按天刷新（例如会话键 TTL 改 24 小时）并重新回放验证。
+
+---
+
+## 10. 2026-12-26 v3 burst：会话连续异常 → 账号 30 分钟临时停调循环（已实现并测试，**未部署**）
+
+### 10.1 背景（2026-12-26 线上数据，14:12:44 之前）
+
+- 用户 `3021168255@qq.com`（user 1185）在 `1-huablog-0.085-焚诀-sos`（1142）上 58 次 `gpt-6.2-astra` 请求、3 个会话、UA `deepseek-harness/0.3.0-rc.4`：
+  - 12:52–12:56（31 次）正常：命中率 95.8%，每轮未命中几十到几千 token；
+  - 13:03–13:04（11 次）与 14:09–14:11（16 次）异常：每轮未命中 16–22k，单轮命中率 38%–67%，会话整体 54.4% / 58.0%。
+- 异常规律：每一轮都满足 `本轮缓存读取 = 上一轮总输入 − 16258`（上一轮提示词最后 16258 token 永远不复用）。
+- 同一会话（3199c378）13:04:57 之后切到 1123（tcboys），从第二轮起 `缓存读取 = 上一轮总输入 − 3`（完全命中）→ 尾部内容本身稳定，是 huablog 上游不缓存它。
+- 同一用户同 UA 在 1140（huablog 另一个号）偏移同为 16258（60.8%–67.8%）；1130（dhy）12-25 偏移恒定 9175；1049（ctoken）12-19 偏移 1.4–1.7 万；1123/1139 偏移 3（正常）。
+- v2 已在 13:04:57 临时停调 1142 30 分钟（`hit=82.98%;low=23.19%;samples=69;sessions=5`）、14:04:30 临时停调 1140；但恢复后 14:09 的会话又跑满 16 轮：v2 首次达标后写待确认标记，6 小时确认期内不再动作，之后直接硬停。
+
+### 10.2 规则（用户 2026-12-26 确认的口径）
+
+- 判定单元：同一 `(账号, 模型, session)` 的 **warm** 请求（跳过会话首轮、空闲超过 `idle_gap_seconds` 的首轮）。
+- 单轮异常：`cache_read > 0`（**完全没缓存不算**）且 未命中输入 `input_tokens ≥ burst_min_uncached_tokens`（默认 8000）且 单轮命中率 `cache_read/(input+cache_read+cache_creation) < burst_max_hit_rate`（默认 0.80；等于阈值不触发）。
+- 连续 `burst_turns`（默认 10）轮异常 → **账号临时停调 `burst_temp_unsched_seconds`（默认 1800 = 30 分钟）**，自动恢复。
+- 循环：停调期内用去重标记不重复触发；停调到点后按新流量重新计数，再连续 10 轮异常就再停 30 分钟，以此类推。
+- **永不硬停**：burst 规则不写 `schedulable=false`。
+- 最低可用账号保护（可选）：`burst_min_available_accounts > 0` 时，停调前查该模型当前可调度账号数，`可调度数 − 1 < 阈值` 则跳过（不写库、不留去重标记，下次满足条件可重试）。
+- 与 v2 并存：v2 仍按 7 天账号窗口做首次临时停调；新增 `account_hard_stop_enabled`（默认 true，保持既有行为）。设为 **false** 时 v2 不再硬停，首次临时停调后清空账号窗口、待确认标记只保留一个停调周期（恢复后用新证据重新评估，仍差则再次临时停调）。
+
+### 10.3 配置（同一 Redis 键 `openai_cache_guard:config`）
+
+新增字段（缺省即默认值；`burst_enabled` 默认 false，未开启时行为完全不变）：
+
+```json
+{
+  "account_hard_stop_enabled": false,
+  "burst_enabled": true,
+  "burst_dry_run": false,
+  "burst_turns": 10,
+  "burst_min_uncached_tokens": 8000,
+  "burst_max_hit_rate": 0.8,
+  "burst_temp_unsched_seconds": 1800,
+  "burst_min_available_accounts": 3
+}
+```
+
+- `burst_max_hit_rate` 是 0–1 小数；`burst_turns` 3–100；`burst_temp_unsched_seconds` 60–86400；`burst_min_available_accounts` 0–1000（0=关闭）。
+- 建议上线顺序：先 `burst_enabled:true` + `burst_dry_run:true` 观察 `openai_cache_guard_burst_would_pause` 日志，确认命中范围后再改 `burst_dry_run:false`。
+- 关闭：把 `burst_enabled` 改回 false（30 秒内生效）；`openai_cache_guard:burst:*` 键有 TTL，会自行过期。已临时停调的账号到点自动恢复。
+
+### 10.4 动作与 Redis 键
+
+- 动作：复用 `accountRepo.SetTempUnschedulable(ctx, accountID, now+30m, reason)`（只延长不缩短，写 `accounts.temp_unschedulable_until` / `temp_unschedulable_reason`，走既有 scheduler outbox）并同步 Redis 临时停调状态；**无数据库结构变更**。reason 形如 `openai_cache_guard_burst:turns=10;uncached>=8000;hit<80.00%;model=gpt-6.2-astra;session=<16hex>`。
+- Redis 键：
+  - `openai_cache_guard:burst:sess:<账号>:<模型token>:<会话token>`：Hash{ts, run}，TTL=`session_ttl_seconds`（默认 24h）；Lua 原子完成 warm 判定、连续计数、达到阈值后归零。
+  - `openai_cache_guard:burst:paused:<账号>`：String，TTL=`burst_temp_unsched_seconds`，停调去重标记（SETNX）。
+- 日志：`openai_cache_guard_burst_would_pause`（dry-run）、`openai_cache_guard_burst_temp_unsched`（生效）、`openai_cache_guard_burst_skipped`（`reason=already_paused|min_available_accounts`）、`openai_cache_guard_burst_write_failed`、`openai_cache_guard_burst_availability_check_failed`、`openai_cache_guard_burst_temp_unsched_cache_failed`；不打印完整 session_id。
+- fail-open：Redis/DB 故障不写库；写库失败会释放去重标记，下次满足条件可重试。
+
+### 10.5 代码文件
+
+| 文件 | 变更 |
+|---|---|
+| `backend/internal/service/openai_cache_guard_burst.go` | 新增：burst 可选缓存接口、单轮判定纯函数、记录/触发/最低可用保护/临时停调 |
+| `backend/internal/repository/temp_unsched_cache_cache_guard_burst.go` | 新增：burst Lua（warm + 连续计数 + 阈值归零）与停调去重标记 |
+| `backend/internal/service/openai_cache_guard.go` | 新增 burst 配置字段与 `account_hard_stop_enabled`；事件增加 `uncachedTokens`；`process` 末尾调用 burst；`observeOpenAICacheGuardUsage` 填充 `uncachedTokens` |
+| `backend/internal/service/openai_cache_guard_account.go` | v2 硬停受 `account_hard_stop_enabled` 控制；关闭硬停时首次临时停调后清空窗口、待确认标记 TTL 改为一个停调周期 |
+| `backend/internal/service/openai_cache_guard_burst_test.go`、`backend/internal/repository/temp_unsched_cache_cache_guard_burst_test.go` | 新增测试 |
+
+没有新增对上游既有文件的 hook（`RecordUsage` 的那一行采样 hook 是 2026-12-18 就有的）；无 migration、无 wire/routes/前端改动。
+
+### 10.6 验证
+
+- `go build ./...`、`go vet ./internal/service/ ./internal/repository/`、`go test ./internal/repository/ ./internal/service/ -count=1`（含 `-tags=unit`）通过；专项：`go test ./internal/service/ -run 'OpenAICacheGuard' -count=1`、`go test ./internal/repository/ -run 'OpenAICacheGuard' -count=1`。
+- 覆盖：默认关闭、连续 10 轮 warm 才触发、正常一轮清零、零缓存/小输入/高命中不触发、空闲超 gap 归零、停调期内不重复、恢复后循环再停、dry-run、最低可用保护、写库失败释放标记、v2 硬停开关（关闭时循环不硬停、默认仍硬停）、Redis 原子性（20 并发各自拿到不同 run）。
+- 线上回测（2026-12-19 14:12 至 12-26 14:12，全量 OpenAI 文本账号，按实现语义）：只命中 3 个账号 6 个会话——1140（2 个，最长 24 轮，首次 12:39:56）、1142（2 个，最长 15 轮，首次 13:04:57）、1130（2 个，最长 12 轮，首次 12-25 13:03:43）；1123/1139/1102/1045/1077/1047 一次都没有。未命中阈值 16000 只命中 huablog 两个号（尾部正好 16258，余量太小）；4000 命中账号不变但边界更宽。
+
+### 10.7 已知限制
+
+- 账号级临时停调会影响同账号其他用户：huablog 对其他用户正常（用户 694 在 1140 上 149 轮 98.7%），异常只出现在该用户的 deepseek-harness 会话上。
+- 客户端每轮都塞大块新内容时可能误判；7 天回测里没有健康账号被命中，把轮数降到 5 或阈值降到 4000 会开始命中 1049/1139/1047/1102/1122/1123 的短片段。
+- 每次切账号要付一次全量未命中（该会话 4–5 万 token），远小于每轮 1.6 万 × 轮数。
+- 只在达到阈值的那一轮触发一次并归零；同一会话在停调期内继续异常不会重复写库。
+
+### 10.8 部署状态
+
+- **未构建镜像、未部署、未写入 Redis 配置**；线上仍只有 v2 账号级口径。部署前需要确认：是否同时把 `account_hard_stop_enabled` 设为 false（按用户 2026-12-26 的选择"不硬停，一直循环"建议设为 false）。

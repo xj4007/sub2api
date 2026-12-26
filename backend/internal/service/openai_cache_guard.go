@@ -93,6 +93,20 @@ type openAICacheGuardSettings struct {
 	ConfirmAfter           time.Duration
 	TempUnschedDuration    time.Duration
 	EvalInterval           time.Duration
+	// AccountHardStopEnabled 控制 v2 的二次确认硬停（schedulable=false，人工恢复）。
+	// 默认 true（保持既有行为）；false 时 v2 只做首次临时停调，并在停调后清空窗口，
+	// 恢复后用新证据重新评估，不再硬停。
+	AccountHardStopEnabled bool
+
+	// burst（v3，2026-12-26）：会话级连续异常 → 账号临时停调循环。
+	// 仅在 BurstEnabled 为 true 时生效，与 Mode 无关。
+	BurstEnabled              bool
+	BurstDryRun               bool
+	BurstTurns                int
+	BurstMinUncachedTokens    int
+	BurstMaxHitRate           float64
+	BurstTempUnsched          time.Duration
+	BurstMinAvailableAccounts int
 }
 
 func defaultOpenAICacheGuardSettings() openAICacheGuardSettings {
@@ -117,6 +131,15 @@ func defaultOpenAICacheGuardSettings() openAICacheGuardSettings {
 		ConfirmAfter:           6 * time.Hour,
 		TempUnschedDuration:    30 * time.Minute,
 		EvalInterval:           time.Minute,
+		AccountHardStopEnabled: true,
+
+		BurstEnabled:              false,
+		BurstDryRun:               true,
+		BurstTurns:                10,
+		BurstMinUncachedTokens:    8000,
+		BurstMaxHitRate:           0.80,
+		BurstTempUnsched:          30 * time.Minute,
+		BurstMinAvailableAccounts: 0,
 	}
 }
 
@@ -129,18 +152,27 @@ type openAICacheGuardRawSettings struct {
 	MinPromptTokens   *int     `json:"min_prompt_tokens"`
 	SessionTTLSeconds *int     `json:"session_ttl_seconds"`
 
-	Mode                       *string  `json:"mode"`
-	AccountWindowSeconds       *int     `json:"account_window_seconds"`
-	AccountSessionCap          *int     `json:"account_session_cap"`
-	AccountMinSamples          *int     `json:"account_min_samples"`
-	AccountMinSessions         *int     `json:"account_min_sessions"`
-	AccountMinCacheHitRate     *float64 `json:"account_min_cache_hit_rate"`
-	AccountLowHitRate          *float64 `json:"account_low_hit_rate"`
-	AccountMinLowFraction      *float64 `json:"account_min_low_fraction"`
-	IdleGapSeconds             *int     `json:"idle_gap_seconds"`
-	ConfirmSeconds             *int     `json:"confirm_seconds"`
-	TempUnschedSeconds         *int     `json:"temp_unsched_seconds"`
-	EvalIntervalSeconds        *int     `json:"eval_interval_seconds"`
+	Mode                   *string  `json:"mode"`
+	AccountWindowSeconds   *int     `json:"account_window_seconds"`
+	AccountSessionCap      *int     `json:"account_session_cap"`
+	AccountMinSamples      *int     `json:"account_min_samples"`
+	AccountMinSessions     *int     `json:"account_min_sessions"`
+	AccountMinCacheHitRate *float64 `json:"account_min_cache_hit_rate"`
+	AccountLowHitRate      *float64 `json:"account_low_hit_rate"`
+	AccountMinLowFraction  *float64 `json:"account_min_low_fraction"`
+	IdleGapSeconds         *int     `json:"idle_gap_seconds"`
+	ConfirmSeconds         *int     `json:"confirm_seconds"`
+	TempUnschedSeconds     *int     `json:"temp_unsched_seconds"`
+	EvalIntervalSeconds    *int     `json:"eval_interval_seconds"`
+	AccountHardStopEnabled *bool    `json:"account_hard_stop_enabled"`
+
+	BurstEnabled              *bool    `json:"burst_enabled"`
+	BurstDryRun               *bool    `json:"burst_dry_run"`
+	BurstTurns                *int     `json:"burst_turns"`
+	BurstMinUncachedTokens    *int     `json:"burst_min_uncached_tokens"`
+	BurstMaxHitRate           *float64 `json:"burst_max_hit_rate"`
+	BurstTempUnschedSeconds   *int     `json:"burst_temp_unsched_seconds"`
+	BurstMinAvailableAccounts *int     `json:"burst_min_available_accounts"`
 }
 
 func parseOpenAICacheGuardSettings(raw string) (openAICacheGuardSettings, error) {
@@ -199,6 +231,21 @@ func parseOpenAICacheGuardSettings(raw string) (openAICacheGuardSettings, error)
 	cfg.ConfirmAfter = time.Duration(openAITextGuardIntOr(parsed.ConfirmSeconds, int(cfg.ConfirmAfter.Seconds()), 0, 30*24*3600)) * time.Second
 	cfg.TempUnschedDuration = time.Duration(openAITextGuardIntOr(parsed.TempUnschedSeconds, int(cfg.TempUnschedDuration.Seconds()), 60, 24*3600)) * time.Second
 	cfg.EvalInterval = time.Duration(openAITextGuardIntOr(parsed.EvalIntervalSeconds, int(cfg.EvalInterval.Seconds()), 5, 3600)) * time.Second
+	if parsed.AccountHardStopEnabled != nil {
+		cfg.AccountHardStopEnabled = *parsed.AccountHardStopEnabled
+	}
+
+	if parsed.BurstEnabled != nil {
+		cfg.BurstEnabled = *parsed.BurstEnabled
+	}
+	if parsed.BurstDryRun != nil {
+		cfg.BurstDryRun = *parsed.BurstDryRun
+	}
+	cfg.BurstTurns = openAITextGuardIntOr(parsed.BurstTurns, cfg.BurstTurns, 3, 100)
+	cfg.BurstMinUncachedTokens = openAITextGuardIntOr(parsed.BurstMinUncachedTokens, cfg.BurstMinUncachedTokens, 0, 10_000_000)
+	cfg.BurstMaxHitRate = openAITextGuardFloatOr(parsed.BurstMaxHitRate, cfg.BurstMaxHitRate, 0, 1)
+	cfg.BurstTempUnsched = time.Duration(openAITextGuardIntOr(parsed.BurstTempUnschedSeconds, int(cfg.BurstTempUnsched.Seconds()), 60, 24*3600)) * time.Second
+	cfg.BurstMinAvailableAccounts = openAITextGuardIntOr(parsed.BurstMinAvailableAccounts, cfg.BurstMinAvailableAccounts, 0, 1000)
 	return cfg, nil
 }
 
@@ -242,14 +289,17 @@ func shouldStopOpenAICacheGuardSession(snapshot OpenAICacheGuardSessionSnapshot,
 // ---------------------------------------------------------------------------
 
 type openAICacheGuardEvent struct {
-	accountID       int64
-	model           string
-	sessionID       string
-	userAgent       string
-	groupIDs        []int64
+	accountID int64
+	model     string
+	sessionID string
+	userAgent string
+	groupIDs  []int64
+	// promptTokens = input + cache_read + cache_creation（该请求的总输入）。
 	promptTokens    int64
 	cacheReadTokens int64
-	rl              *RateLimitService
+	// uncachedTokens 是未命中缓存的输入（billingUsageTokens().InputTokens），burst 规则的「长输入」判据。
+	uncachedTokens int64
+	rl             *RateLimitService
 }
 
 type openAICacheGuardCacheHolder struct {
@@ -390,10 +440,12 @@ func (rt *openAICacheGuardRuntime) process(event openAICacheGuardEvent) {
 		// v2：会话级判定只观测告警，停号只走账号级口径。
 		rt.observeOpenAICacheGuardSession(ctx, event, cfg, cache)
 		rt.processOpenAICacheGuardAccount(event, cfg)
-		return
+	} else {
+		rt.processOpenAICacheGuardSessionStop(ctx, event, cfg, cache)
 	}
 
-	rt.processOpenAICacheGuardSessionStop(ctx, event, cfg, cache)
+	// burst（v3）：会话级连续异常 → 账号临时停调循环；与 Mode 无关，未启用时直接返回。
+	rt.processOpenAICacheGuardBurst(event, cfg)
 }
 
 // processOpenAICacheGuardSessionStop 是 v1 口径：会话前 N 次累计低于阈值即停号。
@@ -537,6 +589,7 @@ func (s *OpenAIGatewayService) observeOpenAICacheGuardUsage(input *OpenAIRecordU
 		groupIDs:        groupIDs,
 		promptTokens:    promptTokens,
 		cacheReadTokens: int64(tokens.CacheReadTokens),
+		uncachedTokens:  int64(tokens.InputTokens),
 		rl:              s.rateLimitService,
 	})
 }

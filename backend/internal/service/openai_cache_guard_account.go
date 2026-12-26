@@ -19,7 +19,8 @@ import (
 //   - 账号窗口内每个会话最多贡献 account_session_cap 笔，避免单个长会话主导；
 //   - 样本门槛：至少 account_min_samples 笔且至少 account_min_sessions 个会话；
 //   - 判定：加权命中率 < account_min_cache_hit_rate 且 低命中占比 >= account_min_low_fraction；
-//   - 动作分级：第一次达标先临时停调（自动恢复），confirm_seconds 之后复评仍达标才硬停。
+//   - 动作分级：第一次达标先临时停调（自动恢复），confirm_seconds 之后复评仍达标才硬停；
+//     account_hard_stop_enabled=false 时不硬停，并在首次临时停调后清空窗口（恢复后重新累积证据）。
 //
 // 会话级判定在 v2 模式下只输出 openai_cache_guard_session_low_cache 告警，不再写库。
 
@@ -221,7 +222,8 @@ func (rt *openAICacheGuardRuntime) processOpenAICacheGuardAccount(event openAICa
 	}
 
 	// 第二次确认：距离第一次达标已超过 confirm_seconds 且窗口仍然达标，才硬停。
-	if hasPending && nowUnix-pendingAt >= int64(cfg.ConfirmAfter.Seconds()) {
+	// account_hard_stop_enabled=false 时不硬停：保持「首次临时停调 + 等待窗口恢复」的循环。
+	if hasPending && nowUnix-pendingAt >= int64(cfg.ConfirmAfter.Seconds()) && cfg.AccountHardStopEnabled {
 		dbCtx, dbCancel := context.WithTimeout(context.Background(), openAICacheGuardDBTimeout)
 		defer dbCancel()
 		if err := event.rl.accountRepo.SetSchedulable(dbCtx, event.accountID, false); err != nil {
@@ -262,8 +264,20 @@ func (rt *openAICacheGuardRuntime) processOpenAICacheGuardAccount(event openAICa
 			}
 		}
 	}
-	if err := cache.SetOpenAICacheGuardAccountPending(evalCtx, event.accountID, nowUnix, windowSeconds); err != nil {
+	pendingTTL := windowSeconds
+	if !cfg.AccountHardStopEnabled {
+		// 不硬停时待确认标记只保留一个停调周期：停调到点后下一次达标会再次临时停调（循环）。
+		pendingTTL = int(cfg.TempUnschedDuration.Seconds())
+	}
+	if err := cache.SetOpenAICacheGuardAccountPending(evalCtx, event.accountID, nowUnix, pendingTTL); err != nil {
 		rt.logCacheError("set_account_pending", err)
+	}
+	if !cfg.AccountHardStopEnabled {
+		// 不硬停时清空窗口：恢复调度后必须用新证据重新评估，避免 7 天窗口里的旧样本
+		// 让已恢复的账号长期处于「达标」状态。
+		if resetErr := cache.ResetOpenAICacheGuardAccountWindow(evalCtx, event.accountID, nowUnix, windowSeconds, openAICacheGuardV2BucketSeconds); resetErr != nil {
+			rt.logCacheError("reset_account_window", resetErr)
+		}
 	}
 	slog.Warn("openai_cache_guard_v2_temp_unsched", append(attrs, "until", until.UTC(), "reason", reason)...)
 }
