@@ -675,3 +675,42 @@ node --check /tmp/mi-check.js
 - 镜像：`xj4007/sub2api:dev-main-b162049e1-gname-20261224T040559Z`，Digest `sha256:00fe4f90d6a717fd1265359afbd221adb0deb53cd8c782729c5c5634f5d95915`，提交 `b162049e1`；前版 `sha256:f13f14ca7c8399b58f4ad7bc6059c9fc2e181cca4bb60f0c4fc880274ea1ec9f`。
 - 已更新 App-2 backup `20261224T041325Z`、App-11 `041349Z`、App-13 `041426Z`、App-14 `041446Z`，running/healthy、restarts 0、`/health` 200；App-12 仍 SSH 超时未更新。
 - 生产验证：页面顶部显示「其中 Deepseek官Key 6折 的糖果题答错会暂停该型号调度…」，不再出现 `#26`（分组名由快照 `groups[].name` 动态填入）。
+
+
+## 26. #26 糖果题守卫暂停 + #26 今日不再检测的修复（2026-12-28 12:0x–12:3x）
+
+### 26.1 用户需求
+
+1. 暂停 #26（当时名 `Deepseek官Key(浮动倍率6至75折)`）的「糖果题≠21 暂停调度」逻辑，现在只检测展示。
+2. 今天 #26 在检测页不再检测 / 不再显示，排查原因。
+
+### 26.2 原因（#26 不再检测）
+
+- 分组 26 今天唯一有真实请求的账号是 1150（`闲鱼憨憨de夏萝`，12-28 00:48 新增，`https://api.deepseek.com`，`extra.openai_responses_mode=force_responses`），其 `credentials.api_protocol=adaptive`。
+- `check.py` 的 `build_group_test_jobs` 之前只接受 `api_protocol` 为空 / `chat_completions` / `openai`，`adaptive` 被当成不支持协议跳过，于是窗口内没有生成任何 1150 的任务；12-27 晚间还在用的 `chat_completions` 账号（1133/1134 等）今天没有流量。
+- 因为没有新检测，状态里 26 的 `latest` 超过 12 小时被清空，公开页按「有 latest 才显示」的规则把该分组隐藏了（`last_request_at` 仍刷新为最新）。
+- 修复：协议白名单加入 `adaptive`。`adaptive` 在 sub2api 里表示「按入站协议分流，供应商支持入站协议原生端点就走同协议，否则回落 Chat Completions」，所以入站 chat completions 的直连测试可用。12:10 轮已实测账号 1150：指纹 `expected`/deepseek-v4.1-flash-1214/0.9996，糖果题 21 通过（302s），鹈鹕图已生成，三项都成功。
+
+### 26.3 守卫暂停
+
+- `check.py` 新增开关 `CANDY_GUARD_ENABLED = False`（用户要求先暂停；改回 True 即恢复）：
+  - `apply_candy_guard_result` 直接返回，不调用 `report_candy`；
+  - `group_tests_due` / `build_group_test_jobs` 不再读取 held、不再跳过被停调账号、不生成只复检糖果题的 recheck 任务；
+  - `build_public_snapshot` 强制 #26 型号 `held=false`，不再查询 held；
+  - 糖果题文案在 #26 上改为「仅展示，不暂停账号」；
+  - 快照顶层新增 `candy_guard_enabled`，页面据此显示/隐藏 #26 停调文案。
+- 后端 `ModelIntegritySnapshot` 新增 `candy_guard_enabled`（bool，白名单保留；无该字段时按 false）。
+- 页面：顶部说明的 #26 停调句包进 `#candyGuardClause`，分组 meta、扩展测试标题/说明、卡片 red badge 与红色提示条均只在 `candy_guard_enabled=true` 时显示；开关关闭时 #26 显示「仅展示 · 不停调」。分组名仍从快照动态读取（当前 `Deepseek官Key(浮动倍率6至75折)`）。
+- 当前数据库无任何 `model_integrity_candy_guard:*` 停调记录（暂停前 1132 等的停调都已释放）。
+
+### 26.4 验证
+
+- 脚本：离线用例通过（守卫关闭时 `apply_candy_guard_result` 不调 guard、不读 held；`adaptive` 行可生成 3 个 job；守卫开启的旧用例仍通过）；12:10 轮真实结果：26 三项成功、糖果题 21、`held=false`、无 `candy_guard` 调用。
+- 后端：`go build ./...`、`go vet ./internal/service/`、`go test ./internal/service/ -run ModelIntegrity` 通过（新增 `TestNormalizeSnapshotKeepsCandyGuardFlag`）。
+- 页面：`test_page_held.js`（新增 guard off 场景：无提示条、无卡片红字、中性文案、顶部停调句隐藏）、`test_page_12h.js` 通过；生产页面无头浏览器实测分组 26 重新出现（deepseek-flash 特征一致；糖果题 12/28 12:15 21 通过），meta 为「仅展示 · 不停调」，顶部停调句 display none。
+
+### 26.5 部署
+
+- 镜像：`xj4007/sub2api:dev-main-d13e4e8d8-guardoff-20261228T041528Z`，Digest `sha256:f95570021beb94865440eb0ecf55ec463f2893857ed98b714ccd37ffaba4486a`；提交 `d13e4e8d8`；前版 `sha256:80584967b9933fc726fd52f584b84d6bde4434096076d9aaa1d6162120a74d20`。
+- 五台（App-2/11/13/14/15）逐台备份 → 拉取 → 写 Digest override → 只重建 sub2api → 核对：全部 running/healthy、restarts 0、`/health` 200。backup：`20261228T042423Z / 042442Z / 042507Z / 042529Z / 042559Z`。
+- 脚本改动（check.py）不需要重建镜像；已立即生效。
