@@ -689,3 +689,23 @@ func TestSanitizePublicTextRedactsHostsKeepsModelNames(t *testing.T) {
 		t.Fatalf("plain text = %q", got)
 	}
 }
+
+func TestNormalizeSnapshotKeepsCandyGuardFlag(t *testing.T) {
+	out, err := normalizeAndValidateSnapshot(ModelIntegritySnapshot{
+		Schema:            ModelIntegritySnapshotSchema,
+		CandyGuardEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if !out.CandyGuardEnabled {
+		t.Fatal("candy_guard_enabled should be preserved")
+	}
+	off, err := normalizeAndValidateSnapshot(ModelIntegritySnapshot{Schema: ModelIntegritySnapshotSchema})
+	if err != nil {
+		t.Fatalf("normalize off: %v", err)
+	}
+	if off.CandyGuardEnabled {
+		t.Fatal("candy_guard_enabled should default to false")
+	}
+}

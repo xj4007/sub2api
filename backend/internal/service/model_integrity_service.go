@@ -215,22 +215,23 @@ type ModelIntegrityHistoryPoint struct {
 
 // ModelIntegritySnapshot 是公开快照（聚合所有型号 + 历史）。
 type ModelIntegritySnapshot struct {
-	Schema          string                                  `json:"schema"`
-	GeneratedAt     string                                  `json:"generated_at"`
-	WindowHours     int                                     `json:"window_hours"`      // 时间线窗口（默认 12）
-	IntervalMin     int                                     `json:"interval_min"`      // 有实时流量时的检测间隔分钟（默认 10）
-	IdleIntervalMin int                                     `json:"idle_interval_min"` // 无实时流量时的定时抽检间隔分钟（默认 60）
-	TotalPool       int                                     `json:"total_pool"`        // 本次抽检账号池总数
-	TotalPass       int                                     `json:"total_pass"`        // 符合总数
-	TotalFail       int                                     `json:"total_fail"`        // 不符总数
-	TotalUnknown    int                                     `json:"total_unknown"`     // 证据不足总数
-	TotalError      int                                     `json:"total_error"`       // 检测失败总数
-	Groups          []ModelIntegrityGroup                   `json:"groups,omitempty"`
-	GroupVisibleMin int                                     `json:"group_visible_minutes,omitempty"` // 其他分组有人请求后的显示窗口
-	Models          []ModelIntegrityModelReport             `json:"models"`
-	History         map[string][]ModelIntegrityHistoryPoint `json:"history"` // key = model
-	FpdVersion      string                                  `json:"fpd_version,omitempty"`
-	Disclaimer      string                                  `json:"disclaimer,omitempty"`
+	Schema            string                                  `json:"schema"`
+	GeneratedAt       string                                  `json:"generated_at"`
+	WindowHours       int                                     `json:"window_hours"`      // 时间线窗口（默认 12）
+	IntervalMin       int                                     `json:"interval_min"`      // 有实时流量时的检测间隔分钟（默认 10）
+	IdleIntervalMin   int                                     `json:"idle_interval_min"` // 无实时流量时的定时抽检间隔分钟（默认 60）
+	TotalPool         int                                     `json:"total_pool"`        // 本次抽检账号池总数
+	TotalPass         int                                     `json:"total_pass"`        // 符合总数
+	TotalFail         int                                     `json:"total_fail"`        // 不符总数
+	TotalUnknown      int                                     `json:"total_unknown"`     // 证据不足总数
+	TotalError        int                                     `json:"total_error"`       // 检测失败总数
+	Groups            []ModelIntegrityGroup                   `json:"groups,omitempty"`
+	GroupVisibleMin   int                                     `json:"group_visible_minutes,omitempty"` // 其他分组有人请求后的显示窗口
+	Models            []ModelIntegrityModelReport             `json:"models"`
+	History           map[string][]ModelIntegrityHistoryPoint `json:"history"` // key = model
+	FpdVersion        string                                  `json:"fpd_version,omitempty"`
+	CandyGuardEnabled bool                                    `json:"candy_guard_enabled,omitempty"` // #26 糖果题守卫是否开启（页面据此显示停调文案）
+	Disclaimer        string                                  `json:"disclaimer,omitempty"`
 }
 
 // ModelIntegrityReportRequest 是内部上报请求体。
@@ -273,19 +274,20 @@ func normalizeAndValidateSnapshot(in ModelIntegritySnapshot) (ModelIntegritySnap
 		return ModelIntegritySnapshot{}, fmt.Errorf("unsupported snapshot schema: %s", in.Schema)
 	}
 	out := ModelIntegritySnapshot{
-		Schema:          ModelIntegritySnapshotSchema,
-		GeneratedAt:     strings.TrimSpace(in.GeneratedAt),
-		WindowHours:     in.WindowHours,
-		IntervalMin:     in.IntervalMin,
-		IdleIntervalMin: in.IdleIntervalMin,
-		TotalPool:       in.TotalPool,
-		TotalPass:       in.TotalPass,
-		TotalFail:       in.TotalFail,
-		TotalUnknown:    in.TotalUnknown,
-		TotalError:      in.TotalError,
-		FpdVersion:      sanitizePublicToken(in.FpdVersion, 64),
-		Disclaimer:      sanitizePublicText(in.Disclaimer, 512),
-		History:         map[string][]ModelIntegrityHistoryPoint{},
+		Schema:            ModelIntegritySnapshotSchema,
+		GeneratedAt:       strings.TrimSpace(in.GeneratedAt),
+		WindowHours:       in.WindowHours,
+		IntervalMin:       in.IntervalMin,
+		IdleIntervalMin:   in.IdleIntervalMin,
+		TotalPool:         in.TotalPool,
+		TotalPass:         in.TotalPass,
+		TotalFail:         in.TotalFail,
+		TotalUnknown:      in.TotalUnknown,
+		TotalError:        in.TotalError,
+		FpdVersion:        sanitizePublicToken(in.FpdVersion, 64),
+		CandyGuardEnabled: in.CandyGuardEnabled,
+		Disclaimer:        sanitizePublicText(in.Disclaimer, 512),
+		History:           map[string][]ModelIntegrityHistoryPoint{},
 	}
 	if out.GeneratedAt == "" {
 		out.GeneratedAt = time.Now().UTC().Format(time.RFC3339)
