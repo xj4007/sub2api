@@ -746,15 +746,21 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		}
 	}
 	if result != nil && result.AudioUsage != nil {
-		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
-			(resolved.Mode == BillingModePerRequest) {
-			gid := apiKey.Group.ID
-			return s.billingService.CalculateCostUnified(CostInput{
-				Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-				UsageUnits: result.AudioUsage.DurationOrUnits, SizeTier: result.AudioUsage.Mode,
-				RateMultiplier: webSearchMultiplier, Resolver: s.resolver, Resolved: resolved,
-				ReasoningEffort: optionalStringValue(result.ReasoningEffort),
-			})
+		// DeepSeek 工具接口的 AudioUsage 单位是页/秒/字符，分组 model_pricing 的
+		// per_request_price 是“每千页/每小时/每万字符”的块价，必须交给
+		// CalculateAudioCost 按块价换算后计费；不能走通用 per_request 通道，
+		// 否则会把块价当成“单价 × 页数”直接相乘（相差 1000/3600/10000 倍）。
+		if !result.DeepseekToolsBilling {
+			if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
+				(resolved.Mode == BillingModePerRequest) {
+				gid := apiKey.Group.ID
+				return s.billingService.CalculateCostUnified(CostInput{
+					Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
+					UsageUnits: result.AudioUsage.DurationOrUnits, SizeTier: result.AudioUsage.Mode,
+					RateMultiplier: webSearchMultiplier, Resolver: s.resolver, Resolved: resolved,
+					ReasoningEffort: optionalStringValue(result.ReasoningEffort),
+				})
+			}
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
 		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier), nil
