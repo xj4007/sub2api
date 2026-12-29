@@ -75,6 +75,17 @@ type modelPlazaModel struct {
 	TimePricing *modelPlazaTimePricing `json:"time_pricing,omitempty"`
 }
 
+// modelPlazaToolPricing 是广场“工具接口”子表单行（白名单字段）。
+type modelPlazaToolPricing struct {
+	Name                  string   `json:"name"`
+	Endpoint              string   `json:"endpoint"`
+	Method                string   `json:"method"`
+	Unit                  string   `json:"unit"`
+	Price                 *float64 `json:"price"`
+	OfficialPrice         float64  `json:"official_price"`
+	OfficialDiscountPrice *float64 `json:"official_discount_price,omitempty"`
+}
+
 // modelPlazaGroup 广场分组条目（白名单字段）。
 type modelPlazaGroup struct {
 	ID                 int64    `json:"id"`
@@ -96,8 +107,9 @@ type modelPlazaGroup struct {
 	VideoRateIndependent bool    `json:"video_rate_independent"`
 	VideoRateMultiplier  float64 `json:"video_rate_multiplier"`
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
-	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
-	Models                    []modelPlazaModel `json:"models"`
+	LongContextPricingEnabled bool                    `json:"long_context_pricing_enabled"`
+	Models                    []modelPlazaModel       `json:"models"`
+	Tools                     []modelPlazaToolPricing `json:"tools,omitempty"`
 }
 
 // modelPlazaResponse 广场页响应。
@@ -229,11 +241,33 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		VideoRateMultiplier:       g.VideoRateMultiplier,
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		Models:                    models,
+		Tools:                     toModelPlazaTools(g.Tools),
 	}
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate
 	}
 	return dto
+}
+
+// toModelPlazaTools 转换工具接口价目；无配置时返回 nil（JSON 省略）。
+func toModelPlazaTools(tools []service.PlazaToolPricing) []modelPlazaToolPricing {
+	if len(tools) == 0 {
+		return nil
+	}
+	out := make([]modelPlazaToolPricing, 0, len(tools))
+	for i := range tools {
+		tool := &tools[i]
+		out = append(out, modelPlazaToolPricing{
+			Name:                  tool.Name,
+			Endpoint:              tool.Endpoint,
+			Method:                tool.Method,
+			Unit:                  string(tool.Unit),
+			Price:                 tool.Price,
+			OfficialPrice:         tool.OfficialPrice,
+			OfficialDiscountPrice: tool.OfficialDiscountPrice,
+		})
+	}
+	return out
 }
 
 // toModelPlazaTimePricing 转换分时倍率；nil 透传（JSON 省略）。

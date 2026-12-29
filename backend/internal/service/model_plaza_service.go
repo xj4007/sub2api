@@ -32,6 +32,21 @@ type PlazaModel struct {
 	TimePricing *TimePricingSchedule
 }
 
+// PlazaToolPricing 是模型广场“工具接口”子表的单行：DeepSeek 独立工具接口
+// （search/fetch/ocr/asr/tts/文件解析）按分组 model_pricing 的伪模型定价展示。
+// 只有配置了对应 deepseek-tools-* 定价的分组才会出现（当前即 #26）。
+type PlazaToolPricing struct {
+	Name     string
+	Endpoint string
+	Method   string
+	Unit     DeepseekToolUnit
+	// Price 是分组配置的单价（每个计费单位）；官方价不乘倍率，实付由前端乘
+	// 生效倍率后展示。
+	Price                 *float64
+	OfficialPrice         float64
+	OfficialDiscountPrice *float64
+}
+
 // PlazaGroup 模型广场中以分组为顶层的条目。
 //
 // 与 AvailableGroupRef 相比多了 Description 与 Models；Models 来自该分组关联渠道的
@@ -60,6 +75,9 @@ type PlazaGroup struct {
 	// LongContextPricingEnabled 分组是否按上下文长度应用阶梯价；关闭时模型展示的是最低档。
 	LongContextPricingEnabled bool
 	Models                    []PlazaModel
+	// Tools 是该分组配置的 DeepSeek 工具接口价目；只有显式配置了
+	// deepseek-tools-* 分组定价的分组才有值。
+	Tools []PlazaToolPricing
 }
 
 // ModelPlazaService 聚合模型广场数据。
@@ -216,6 +234,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
 		}
+		s.attachDeepseekTools(pg, g)
 		out = append(out, *pg)
 	}
 
@@ -226,6 +245,30 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+// attachDeepseekTools 为分组追加 DeepSeek 工具接口价目行：只有分组
+// model_pricing 里显式配置了 deepseek-tools-* 伪模型定价才显示，因此不会
+// 影响未配置的分组（当前仅 #26 配置）。
+func (s *ModelPlazaService) attachDeepseekTools(pg *PlazaGroup, g *Group) {
+	if pg == nil || g == nil || g.Platform != PlatformDeepseek {
+		return
+	}
+	for _, spec := range DeepseekToolsCatalog() {
+		price, ok := DeepseekToolGroupPrice(g, spec.Name)
+		if !ok {
+			continue
+		}
+		pg.Tools = append(pg.Tools, PlazaToolPricing{
+			Name:                  spec.Name,
+			Endpoint:              spec.Endpoint,
+			Method:                spec.Method,
+			Unit:                  spec.Unit,
+			Price:                 price,
+			OfficialPrice:         spec.OfficialPrice,
+			OfficialDiscountPrice: spec.OfficialDiscountPrice,
+		})
+	}
 }
 
 // fillDisplayPricing 把模型的展示定价换成实收口径：

@@ -720,6 +720,20 @@ export default {
       perRequest: '按次计费',
       perImage: '按图片计费'
     },
+    tools: {
+      title: '工具接口',
+      subtitle: '按官方口径计费，实付 = 单价 × 分组倍率',
+      endpoint: '接口',
+      unit: '计费方式',
+      note: 'ASR/TTS 按官方刊例价计费，官方限时 5 折价仅供对比。文件解析按上传文档页数计费；user_data（图片、纯文本、表格、电子书）不计费。',
+      promoPrice: '限时 {price}',
+      units: {
+        per1kCalls: '按次 · 每千次',
+        per1kPages: '按页 · 每千页',
+        perHour: '按时长 · 每小时',
+        per10kChars: '按字符 · 每万字符'
+      }
+    },
     nav: {
       login: '登录',
       backToDashboard: '回到后台'

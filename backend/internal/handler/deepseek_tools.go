@@ -26,6 +26,8 @@ func deepseekToolsAudioMode(kind string) string {
 		return "deepseek_asr"
 	case service.DeepseekToolsUsageTTSChars:
 		return "deepseek_tts"
+	case service.DeepseekToolsUsageFileParse:
+		return "deepseek_file_parse"
 	default:
 		return ""
 	}
@@ -73,15 +75,20 @@ func deepseekToolsInflightEstimate(endpoint string) service.InflightEstimateRequ
 }
 
 // deepseekToolsBillingResult 把 service 提取的计费量折算成 usage 落账回执。
-// usage.Kind 为空（files_* 或上游失败）返回 nil，不产生任何计费。
+// usage.Kind 为空（辅助端点、未成功或结果为空）返回 nil，不产生任何计费。
 func deepseekToolsBillingResult(endpoint string, usage service.DeepseekToolsUsage, requestID string) *service.OpenAIForwardResult {
 	if usage.Kind == "" {
 		return nil
 	}
+	modelName := "deepseek-tools-" + endpoint
+	if usage.Kind == service.DeepseekToolsUsageFileParse {
+		modelName = "deepseek-tools-file-parse"
+	}
 	result := &service.OpenAIForwardResult{
-		RequestID:            requestID,
-		Model:                "deepseek-tools-" + endpoint,
-		DeepseekToolsBilling: true,
+		RequestID:             requestID,
+		Model:                 modelName,
+		DeepseekToolsBilling:  true,
+		DeepseekToolsEndpoint: endpoint,
 	}
 	if usage.Kind == service.DeepseekToolsUsagePerRequest {
 		// search/fetch 按次：复用 SearchCount → CalculateSearchCost 通道
@@ -298,8 +305,8 @@ func (h *OpenAIGatewayHandler) recordDeepseekToolsUsage(
 	if payloadHash == "" {
 		payloadHash = service.HashUsageRequestPayload([]byte(endpoint))
 	}
-	// files_*：零成本辅助端点（usage.Kind 为空），不落账。
-	billingResult := deepseekToolsBillingResult(endpoint, result.Usage, service.StableDeepseekToolsBillingRequestID(endpoint, payloadHash))
+	// files_list/files_get/files_delete 等零成本辅助端点 usage.Kind 为空，不落账。
+	billingResult := deepseekToolsBillingResult(endpoint, result.Usage, service.DeepseekToolsBillingRequestID(endpoint))
 	if billingResult == nil {
 		return
 	}

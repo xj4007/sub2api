@@ -2683,9 +2683,10 @@ const (
 	// TTS ¥3.0/万字符 → 0.0003/计费字符（全宽字符算 2）。
 	// 分组覆盖：现有 group 音频价格结构（realtime/tts/stt 三列）放不下这三个
 	// 语义，本 PR 只做默认价；分组覆盖 UI 不在此 PR 范围。
-	defaultDeepseekToolsOCRPricePerPage   = 1.5 / 1000.0
-	defaultDeepseekToolsASRPricePerSecond = 0.78 / 3600.0
-	defaultDeepseekToolsTTSPricePerChar   = 3.0 / 10000.0
+	defaultDeepseekToolsOCRPricePerPage       = 1.5 / 1000.0
+	defaultDeepseekToolsASRPricePerSecond     = 0.78 / 3600.0
+	defaultDeepseekToolsTTSPricePerChar       = 3.0 / 10000.0
+	defaultDeepseekToolsFileParsePricePerPage = 1.5 / 1000.0
 )
 
 // CalculateWebSearchCost 计算 Codex alpha/search 网页搜索按次费用。
@@ -2745,6 +2746,13 @@ type audioPriceConfig struct {
 	RealtimePerMin *float64
 	TTSPerMChars   *float64
 	STTPerHour     *float64
+
+	// DeepSeek 独立工具接口（OCR/ASR/TTS/文档解析）的分组覆盖价，已换算到
+	// 计费单位（每页 / 每秒 / 每个计费字符 / 每页）。nil 表示使用默认价。
+	DeepseekOCRPerPage       *float64
+	DeepseekASRPerSecond     *float64
+	DeepseekTTSBillableChar  *float64
+	DeepseekFileParsePerPage *float64
 }
 
 // CalculateAudioCost supports realtime (per min), tts (per M chars), stt (per hr).
@@ -2775,10 +2783,24 @@ func (s *BillingService) CalculateAudioCost(mode string, durationOrUnits float64
 	// 覆盖结构放不下对应语义（见上方常量注释）。
 	case "deepseek_ocr":
 		unitPrice = defaultDeepseekToolsOCRPricePerPage
+		if groupConfig != nil && groupConfig.DeepseekOCRPerPage != nil {
+			unitPrice = *groupConfig.DeepseekOCRPerPage
+		}
 	case "deepseek_asr":
 		unitPrice = defaultDeepseekToolsASRPricePerSecond
+		if groupConfig != nil && groupConfig.DeepseekASRPerSecond != nil {
+			unitPrice = *groupConfig.DeepseekASRPerSecond
+		}
 	case "deepseek_tts":
 		unitPrice = defaultDeepseekToolsTTSPricePerChar
+		if groupConfig != nil && groupConfig.DeepseekTTSBillableChar != nil {
+			unitPrice = *groupConfig.DeepseekTTSBillableChar
+		}
+	case "deepseek_file_parse":
+		unitPrice = defaultDeepseekToolsFileParsePricePerPage
+		if groupConfig != nil && groupConfig.DeepseekFileParsePerPage != nil {
+			unitPrice = *groupConfig.DeepseekFileParsePerPage
+		}
 	default:
 		return &CostBreakdown{}
 	}

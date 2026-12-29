@@ -716,6 +716,20 @@ export default {
       perRequest: 'Per request',
       perImage: 'Per image'
     },
+    tools: {
+      title: 'Tool APIs',
+      subtitle: 'Billed per official rates; your price = unit price × rate',
+      endpoint: 'Endpoint',
+      unit: 'Billing',
+      note: 'ASR/TTS use the official list price; the limited-time 50% off price is shown for reference only. Document parsing is billed per uploaded page; user_data (images, plain text, spreadsheets, ebooks) is free.',
+      promoPrice: 'now {price}',
+      units: {
+        per1kCalls: 'Per call · 1k calls',
+        per1kPages: 'Per page · 1k pages',
+        perHour: 'Per time · hour',
+        per10kChars: 'Per character · 10k chars'
+      }
+    },
     nav: {
       login: 'Sign In',
       backToDashboard: 'Back to Console'

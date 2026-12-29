@@ -333,6 +333,9 @@ type OpenAIForwardResult struct {
 	// 的落账回执构造，仅服务端内部设置，不来自任何客户端或上游输入。>0 次数的
 	// 纯工具请求据此走独立按次结算，避免与对话模型的 token/按次定价通道混淆。
 	DeepseekToolsBilling bool
+	// DeepseekToolsEndpoint 是 DeepSeek 工具接口的计费 endpoint key
+	//（search/fetch/ocr/asr/tts/files_create），用于按 endpoint 取分组单价。
+	DeepseekToolsEndpoint string
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
 

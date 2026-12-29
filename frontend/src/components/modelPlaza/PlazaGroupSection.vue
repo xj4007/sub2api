@@ -69,6 +69,12 @@
       <p v-else class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.detail.noModels') }}
       </p>
+      <PlazaToolPricingTable
+        v-if="group.tools?.length"
+        :tools="group.tools"
+        :rate-multiplier="group.rate_multiplier"
+        :user-rate-multiplier="group.user_rate_multiplier ?? null"
+      />
     </div>
   </section>
 </template>
@@ -79,6 +85,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
+import PlazaToolPricingTable from './PlazaToolPricingTable.vue'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
 import type { GroupPlatform, SubscriptionType } from '@/types'
 import { platformBorderStrongClass } from '@/utils/platformColors'

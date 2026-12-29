@@ -44,6 +44,26 @@ export interface PlazaTimePricing {
   periods: PlazaTimePricingPeriod[]
 }
 
+/** 工具接口的计费单位（每个计费单位的单价）。 */
+export type PlazaToolUnit = 'per_1k_calls' | 'per_1k_pages' | 'per_hour' | 'per_10k_chars'
+
+/**
+ * 工具接口价目行。只有分组显式配置了 deepseek-tools-* 分组定价才会返回，
+ * 当前用于在 #26（DeepSeek 官 Key）分组展示官方工具接口。
+ */
+export interface PlazaToolPricing {
+  name: string
+  endpoint: string
+  method: string
+  unit: PlazaToolUnit
+  /** 分组配置价（每个计费单位）；实付 = price × 生效倍率。 */
+  price: number | null
+  /** 官方价（不乘倍率）。 */
+  official_price: number
+  /** 官方限时折扣价；没有折扣时为 null/缺省。 */
+  official_discount_price?: number | null
+}
+
 export interface PlazaModel {
   name: string
   platform: string
@@ -80,6 +100,8 @@ export interface ModelPlazaGroup {
   /** 分组是否启用长上下文阶梯计费；false 时实付列只展示最低档，官方阶梯仅供参考。 */
   long_context_pricing_enabled: boolean
   models: PlazaModel[]
+  /** DeepSeek 工具接口价目；仅配置了 deepseek-tools-* 分组定价的分组返回。 */
+  tools?: PlazaToolPricing[]
 }
 
 export interface ModelPlazaResponse {

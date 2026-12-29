@@ -1,0 +1,55 @@
+# DeepSeek 官方工具接口接入与模型广场展示（2026-12-29）
+
+## 背景
+
+合入上游 PR #8817（DeepSeek 全家桶应用 API：`/v1/tools/*` 与 `/v1/files*`），并在
+`Deepseek官Key(浮动倍率6至75折) #26` 分组展示工具接口价目、按官方口径计费。
+
+## 工具接口与官方价（内部计价单位与人民币 1:1）
+
+| 接口 | 计费方式 | 官方价 | 说明 |
+|---|---|---|---|
+| `POST /v1/tools/search` | 按次（每千次） | 5 元/千次 | 仅 200 且 results 非空计费 |
+| `POST /v1/tools/fetch` | 按次（每千次） | 5 元/千次 | 仅 200 且返回正文计费 |
+| `POST /v1/tools/ocr` | 按页（每千页） | 1.5 元/千页 | 按 `page_count` 计费 |
+| `POST /v1/tools/asr` | 按时长（每小时） | 0.78 元/小时（刊例） | 按秒向上取整；官方限时 5 折 0.39，本平台按刊例价 |
+| `POST /v1/tools/tts` | 按字符（每万字符） | 3 元/万字符（刊例） | 汉字算 2 字符；官方限时 5 折 1.5，本平台按刊例价 |
+| `POST /v1/files`（文档解析） | 按页（每千页） | 1.5 元/千页 | `purpose=text_recognition/rich_layout_recognition` 才计费；`user_data` 免费 |
+
+文档解析页数由网关本地统计（官方上传响应不带页数）：PDF 用解析器（失败回退页面对象扫描）；
+DOCX 读 `docProps/app.xml` 的 `<Pages>`（缺失按分页符+1）；PPTX 数幻灯片；图片与旧版
+Office 按 1 页保守计费。
+
+## 分组配置（只影响配置了的分组；当前仅 #26）
+
+写入 `groups.model_pricing`（JSONB，无需迁移）。伪模型名固定，价目单位由代码约定：
+
+```json
+[
+  {"platform":"deepseek","models":["deepseek-tools-search"],"billing_mode":"per_request","per_request_price":5},
+  {"platform":"deepseek","models":["deepseek-tools-fetch"],"billing_mode":"per_request","per_request_price":5},
+  {"platform":"deepseek","models":["deepseek-tools-ocr"],"billing_mode":"per_request","per_request_price":1.5},
+  {"platform":"deepseek","models":["deepseek-tools-asr"],"billing_mode":"per_request","per_request_price":0.78},
+  {"platform":"deepseek","models":["deepseek-tools-tts"],"billing_mode":"per_request","per_request_price":3.0},
+  {"platform":"deepseek","models":["deepseek-tools-file-parse"],"billing_mode":"per_request","per_request_price":1.5}
+]
+```
+
+实际扣费 = 配置价 × 分组/用户生效倍率（与 token 计费同一倍率）。未配置时回退官方默认价。
+
+## 账号能力
+
+调度只把工具请求发给 `base_url=api.deepseek.com` 的官方账号；第三方中转默认跳过。
+可用账号 `extra.deepseek_tools_mode` 强制覆盖：
+
+- `force_supported`：强制允许（第三方中转确实支持时使用）
+- `force_unsupported`：强制跳过（官方账号余额不足/暂时不可用，或中转仅部分支持）
+
+2026-12-29 实测分组 #26：1001/1013/1072/1150 为官方域（工具端点存在），其中 1013、1072
+余额为负会返回 402；其余中转无工具接口（1133 仅 search/tts、1134 仅 files）。
+
+## 计费口径
+
+- 对话内 `usage.server_tool_use` 自官方 2026-11-18 起不再计费，本版本已从按次通道移除。
+- Search/Fetch 只有 200 且结果非空才计费；ASR 秒数向上取整。
+- 每次工具调用生成唯一计费请求 ID（不再按 payload 指纹 5 分钟去重），与官方“按次”一致。

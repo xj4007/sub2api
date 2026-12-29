@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,6 +24,8 @@ const (
 	DeepseekToolsUsageASRSeconds = "asr_seconds"
 	// DeepseekToolsUsageTTSChars TTS 计费字符数（汉字等全宽字符算 2，其余算 1）。
 	DeepseekToolsUsageTTSChars = "tts_chars"
+	// DeepseekToolsUsageFileParse 文档解析页数（/v1/files 上传文档时按页计费）。
+	DeepseekToolsUsageFileParse = "file_parse"
 )
 
 // DeepseekToolsUsage 是一次 DeepSeek 工具调用提取出的计费量。
@@ -125,6 +128,8 @@ func (s *OpenAIGatewayService) ForwardDeepseekToolsRequest(ctx context.Context, 
 	defer func() { _ = resp.Body.Close() }()
 
 	success := resp.StatusCode >= 200 && resp.StatusCode < 400
+	// 计费口径以官方“成功”为准：只有 HTTP 200 才计费；2xx/3xx 的响应仍按原样回写。
+	billingSuccess := resp.StatusCode == http.StatusOK
 	// TTS 成功响应是音频流：逐头透传 + io.Copy，不做全量缓冲。
 	if endpoint == "tts" && success {
 		if err := writeDeepseekToolsContentResponse(c, resp); err != nil {
@@ -132,7 +137,7 @@ func (s *OpenAIGatewayService) ForwardDeepseekToolsRequest(ctx context.Context, 
 		}
 		return &DeepseekToolsForwardResult{
 			StatusCode:      resp.StatusCode,
-			Usage:           extractDeepseekToolsUsage(endpoint, body, nil, true),
+			Usage:           extractDeepseekToolsUsage(endpoint, contentType, body, nil, billingSuccess),
 			UpstreamHeaders: resp.Header,
 		}, nil
 	}
@@ -149,7 +154,7 @@ func (s *OpenAIGatewayService) ForwardDeepseekToolsRequest(ctx context.Context, 
 	writeGrokMediaResponse(c, resp, data, s.responseHeaderFilter)
 	return &DeepseekToolsForwardResult{
 		StatusCode:      resp.StatusCode,
-		Usage:           extractDeepseekToolsUsage(endpoint, body, data, success),
+		Usage:           extractDeepseekToolsUsage(endpoint, contentType, body, data, billingSuccess),
 		UpstreamHeaders: resp.Header,
 	}, nil
 }
@@ -196,24 +201,48 @@ func writeDeepseekToolsContentResponse(c *gin.Context, resp *http.Response) erro
 }
 
 // extractDeepseekToolsUsage 从请求/响应中提取计费量，只提取、不落账。
-// success=false 时（上游错误）计费量安全置零。
-func extractDeepseekToolsUsage(endpoint string, reqBody, respBody []byte, success bool) DeepseekToolsUsage {
+// success=false 时（非 HTTP 200）计费量安全置零。计费条件对齐官方“成功请求”：
+//   - search：200 且 results 非空；
+//   - fetch：200 且返回正文；
+//   - ocr：200 且识别出页数（page_count，缺失时用 pages 长度）；
+//   - asr：200 且时长 > 0，不足 1 秒按 1 秒；
+//   - tts：200 且文本非空；
+//   - files_create：200 且 purpose 为文档解析用途（按本地统计页数）。
+func extractDeepseekToolsUsage(endpoint, contentType string, reqBody, respBody []byte, success bool) DeepseekToolsUsage {
 	if !success {
 		return DeepseekToolsUsage{}
 	}
 	switch endpoint {
-	case "search", "fetch":
+	case "search":
+		if gjson.GetBytes(respBody, "results.#").Int() <= 0 {
+			return DeepseekToolsUsage{}
+		}
+		return DeepseekToolsUsage{Kind: DeepseekToolsUsagePerRequest, Count: 1}
+	case "fetch":
+		if strings.TrimSpace(gjson.GetBytes(respBody, "content").String()) == "" {
+			return DeepseekToolsUsage{}
+		}
 		return DeepseekToolsUsage{Kind: DeepseekToolsUsagePerRequest, Count: 1}
 	case "ocr":
-		// 官方声明 usage 仅供参考，页数以 pages 数组长度为准。
+		pages := gjson.GetBytes(respBody, "page_count").Int()
+		if pages <= 0 {
+			pages = gjson.GetBytes(respBody, "pages.#").Int()
+		}
+		if pages <= 0 {
+			return DeepseekToolsUsage{}
+		}
 		return DeepseekToolsUsage{
 			Kind:  DeepseekToolsUsageOCRPages,
-			Count: float64(gjson.GetBytes(respBody, "pages.#").Int()),
+			Count: float64(pages),
 		}
 	case "asr":
+		seconds := math.Ceil(gjson.GetBytes(respBody, "duration_ms").Float() / 1000.0)
+		if seconds <= 0 {
+			return DeepseekToolsUsage{}
+		}
 		return DeepseekToolsUsage{
 			Kind:  DeepseekToolsUsageASRSeconds,
-			Count: gjson.GetBytes(respBody, "duration_ms").Float() / 1000.0,
+			Count: seconds,
 		}
 	case "tts":
 		text := ""
@@ -223,12 +252,26 @@ func extractDeepseekToolsUsage(endpoint string, reqBody, respBody []byte, succes
 				break
 			}
 		}
+		if text == "" {
+			return DeepseekToolsUsage{}
+		}
 		return DeepseekToolsUsage{
 			Kind:  DeepseekToolsUsageTTSChars,
 			Count: float64(countTTSBillableChars(text)),
 		}
+	case "files_create":
+		// 文件解析按页计费：官方按上传解析成功时的页数计费；上传响应不带页数，
+		// 由网关本地统计。user_data（图片/文本/表格/电子书）不计费。
+		purpose, pages := DeepseekFileParsePages(contentType, reqBody)
+		if !DeepseekDocumentParsePurpose(purpose) || pages <= 0 {
+			return DeepseekToolsUsage{}
+		}
+		return DeepseekToolsUsage{
+			Kind:  DeepseekToolsUsageFileParse,
+			Count: float64(pages),
+		}
 	default:
-		// files_* 不计费。
+		// files_list/files_get/files_delete 及其它辅助端点不计费。
 		return DeepseekToolsUsage{}
 	}
 }

@@ -59,7 +59,7 @@ func TestForwardDeepseekToolsRequest_SearchPassthrough(t *testing.T) {
 		gotBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"result":[{"title":"doc"}]}`))
+		_, _ = w.Write([]byte(`{"type":"text","results":[{"title":"doc","url":"https://example.com"}]}`))
 	}))
 	t.Cleanup(server.Close)
 
@@ -72,7 +72,7 @@ func TestForwardDeepseekToolsRequest_SearchPassthrough(t *testing.T) {
 	require.Equal(t, http.MethodPost, gotMethod)
 	require.Equal(t, "/v1/tools/search", gotPath)
 	require.Equal(t, body, gotBody)
-	require.Equal(t, `{"result":[{"title":"doc"}]}`, rec.Body.String())
+	require.Equal(t, `{"type":"text","results":[{"title":"doc","url":"https://example.com"}]}`, rec.Body.String())
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Equal(t, DeepseekToolsUsagePerRequest, result.Usage.Kind)
@@ -175,7 +175,8 @@ func TestForwardDeepseekToolsRequest_ASRDurationToSeconds(t *testing.T) {
 	result, err := svc.ForwardDeepseekToolsRequest(context.Background(), c, newDeepseekToolsTestAccount(server.URL), nil, 0, "asr", []byte(`{}`), "application/json")
 	require.NoError(t, err)
 	require.Equal(t, DeepseekToolsUsageASRSeconds, result.Usage.Kind)
-	require.InDelta(t, 9.5, result.Usage.Count, 1e-9)
+	// 官方口径：按秒计费，不足 1 秒按 1 秒 → 9.5s 记 10s。
+	require.InDelta(t, 10, result.Usage.Count, 1e-9)
 }
 
 func TestForwardDeepseekToolsRequest_UpstreamErrorPassthroughZeroUsage(t *testing.T) {

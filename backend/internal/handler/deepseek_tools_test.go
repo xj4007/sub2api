@@ -140,6 +140,15 @@ func TestDeepseekToolsBillingResultMapping(t *testing.T) {
 	require.Equal(t, "deepseek_tts", r.AudioUsage.Mode)
 	require.Equal(t, 100.0, r.AudioUsage.DurationOrUnits)
 
+	// 文档解析：files_create 按页走 deepseek_file_parse，模型名固定展示用。
+	r = deepseekToolsBillingResult("files_create", service.DeepseekToolsUsage{Kind: service.DeepseekToolsUsageFileParse, Count: 12}, "id-parse")
+	require.NotNil(t, r)
+	require.Equal(t, "deepseek-tools-file-parse", r.Model)
+	require.Equal(t, "files_create", r.DeepseekToolsEndpoint)
+	require.NotNil(t, r.AudioUsage)
+	require.Equal(t, "deepseek_file_parse", r.AudioUsage.Mode)
+	require.Equal(t, 12.0, r.AudioUsage.DurationOrUnits)
+
 	// files_*（以及上游失败时 Kind 为空）不落账。
 	for _, usage := range []service.DeepseekToolsUsage{
 		{},
@@ -176,8 +185,17 @@ func TestDeepseekToolsCostsAtOfficialPrices(t *testing.T) {
 	require.Equal(t, 0.0, bs.CalculateAudioCost("deepseek_ocr", 0, nil, 1.0).TotalCost)
 }
 
-// 请求 ID 幂等：同 endpoint+payload 指纹（同时间窗）生成同一 ID，不同指纹不同 ID，
-// 且带 deepseek_tools: 强前缀（不会被客户端复用的 request id 折叠）。
+// 每次工具调用生成唯一计费请求 ID：官方按每次成功请求计费，不能按 payload
+// 指纹去重，否则同一用户短时间重复搜索/合成语音只会扣一次。
+func TestDeepseekToolsBillingRequestIDUnique(t *testing.T) {
+	first := service.DeepseekToolsBillingRequestID("search")
+	second := service.DeepseekToolsBillingRequestID("search")
+	require.NotEqual(t, first, second)
+	require.True(t, strings.HasPrefix(first, "deepseek_tools:search:"))
+	require.True(t, strings.HasPrefix(second, "deepseek_tools:search:"))
+}
+
+// 兼容函数仍保持稳定 ID 语义（仅保留给历史调用方/测试）。
 func TestDeepseekToolsBillingRequestIDStable(t *testing.T) {
 	first := service.StableDeepseekToolsBillingRequestID("search", "hash-a")
 	second := service.StableDeepseekToolsBillingRequestID("search", "hash-a")

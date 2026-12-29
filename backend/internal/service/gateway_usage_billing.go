@@ -336,6 +336,14 @@ const deepseekToolsBillingIDWindow = 5 * time.Minute
 // request id 折叠。hash 截短到 16 hex：同一 5 分钟窗口内的幂等去重碰撞概率
 // 可忽略，且保证总长不超过 usage_logs.request_id 的 varchar(64)
 // （前缀 14 + endpoint ≤12 + 冒号 + 16 + 冒号 + 10 位时间窗 = ≤54）。
+// DeepseekToolsBillingRequestID 是 DeepSeek 独立工具接口每次调用的唯一计费
+// 请求 ID。官方按“每次成功调用”计费，因此不能按 payload 指纹去重（否则同一
+// 用户 5 分钟内重复搜索/合成语音只扣一次）；网关内部的换号重试在落账前完成，
+// 每次客户端请求仍只产生一条 usage 记录。
+func DeepseekToolsBillingRequestID(endpoint string) string {
+	return "deepseek_tools:" + strings.TrimSpace(endpoint) + ":" + generateRequestID()
+}
+
 func StableDeepseekToolsBillingRequestID(endpoint string, payloadHash string) string {
 	window := time.Now().Unix() / int64(deepseekToolsBillingIDWindow/time.Second)
 	hash := strings.TrimSpace(payloadHash)
@@ -1241,10 +1249,9 @@ func (s *GatewayService) calculateRecordUsageCost(
 			applyUpstreamPriceFactor(tokenCost, result)
 		}
 	}
-	// DeepSeek server_tool_use（tool_search/tool_fetch/tool_image_search，各
-	// ¥5/千次）与 Grok 原生 web_search 共用同一按次计费通道，次数直接合计；
-	// Gemini grounding 仅在两者都没有时按其已配置的独立价回退。
-	searchCount := result.SearchCount + result.Usage.ServerToolUseCalls
+	// 对话内 DeepSeek server_tool_use 自官方 2026-11-18 起不再计费（仅模型
+	// Token），不再并入按次通道；Gemini grounding 仅在无按次调用时回退。
+	searchCount := result.SearchCount
 	var price *float64
 	if searchCount > 0 {
 		price = groupSearchPricePer1kFromAPIKey(apiKey)

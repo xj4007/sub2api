@@ -63,9 +63,28 @@ func groupAudioPriceConfigFromAPIKey(apiKey *APIKey) *audioPriceConfig {
 		return nil
 	}
 	g := apiKey.Group
-	return &audioPriceConfig{
+	cfg := &audioPriceConfig{
 		RealtimePerMin: g.AudioRealtimePricePerMin,
 		TTSPerMChars:   g.AudioTTSPricePerMillionChars,
 		STTPerHour:     g.AudioSTTPricePerHour,
 	}
+	// DeepSeek 独立工具接口：分组 model_pricing 的伪模型定价覆盖默认价
+	//（per 千页 / 每小时 / 每万字符），换算到计费单位后交给 CalculateAudioCost。
+	if price, ok := DeepseekToolGroupPrice(g, DeepseekToolOCR); ok {
+		v := *price / 1000.0
+		cfg.DeepseekOCRPerPage = &v
+	}
+	if price, ok := DeepseekToolGroupPrice(g, DeepseekToolASR); ok {
+		v := *price / 3600.0
+		cfg.DeepseekASRPerSecond = &v
+	}
+	if price, ok := DeepseekToolGroupPrice(g, DeepseekToolTTS); ok {
+		v := *price / 10000.0
+		cfg.DeepseekTTSBillableChar = &v
+	}
+	if price, ok := DeepseekToolGroupPrice(g, DeepseekToolFileParse); ok {
+		v := *price / 1000.0
+		cfg.DeepseekFileParsePerPage = &v
+	}
+	return cfg
 }

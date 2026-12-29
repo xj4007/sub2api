@@ -732,7 +732,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	if result != nil && result.DeepseekToolsBilling && result.SearchCount > 0 &&
 		result.AudioUsage == nil && result.ImageCount == 0 && result.VideoCount == 0 &&
 		result.Usage.ServerToolUseCalls == 0 && tokens == (UsageTokens{}) {
-		return s.billingService.CalculateSearchCost(result.SearchCount, groupSearchPricePer1kFromAPIKey(apiKey), webSearchMultiplier), nil
+		// 单价优先取分组 model_pricing 的 deepseek-tools-search / -fetch
+		//（每千次价）；未配置时由 CalculateSearchCost 用官方默认价。
+		var price *float64
+		if apiKey != nil {
+			price = DeepseekToolSearchPer1KPrice(apiKey.Group, result.DeepseekToolsEndpoint)
+		}
+		return s.billingService.CalculateSearchCost(result.SearchCount, price, webSearchMultiplier), nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
@@ -800,11 +806,11 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	// Search surcharge is additive. Never let a zero/default search cost mask a
 	// real token-pricing failure for requests that attempted token billing.
 	searchCost := (*CostBreakdown)(nil)
-	// DeepSeek server_tool_use（tool_search/tool_fetch/tool_image_search，各
-	// ¥5/千次）与 Grok 原生 web_search 共用同一按次计费通道，次数直接合计。
+	// 对话内 DeepSeek server_tool_use 自官方 2026-11-18 起不再计费（仅模型
+	// Token），这里只统计真正的按次工具调用（Grok web_search 等）。
 	searchCalls := 0
 	if result != nil {
-		searchCalls = result.SearchCount + result.Usage.ServerToolUseCalls
+		searchCalls = result.SearchCount
 	}
 	if searchCalls > 0 {
 		price := groupSearchPricePer1kFromAPIKey(apiKey)
