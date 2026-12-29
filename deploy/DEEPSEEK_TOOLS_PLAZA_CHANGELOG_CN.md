@@ -60,11 +60,11 @@ Office 按 1 页保守计费。
 
 ## 发布记录（2026-12-29）
 
-- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T131552Z`
-  digest `sha256:b88f8a1eb589e0183d1a62191016d7c63e9f1c5bc3c320f841d2725c714f5d1b`
-  （提交 `be3d7f4ad`，含文件归属永久绑定/expires_after 对齐、去折扣标签、文件硬钉、块价修复）
+- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T151150Z`
+  digest `sha256:2568d28ed66ba3d9d2d2e66dd114c9a17992fa1a8bc751f718e0912182e1a168`
+  （提交 `bf9a7ba0b`，含公开说明页、文件归属永久绑定/expires_after 对齐、去折扣标签、文件硬钉、块价修复）
 - 历史镜像（勿部署）：`sha256:80f3...`（块价 bug）、`sha256:f7fcd4...`（归属仅 Messages）、
-  `sha256:507c8d...`（归属 30 天过期）。
+  `sha256:507c8d...`（归属 30 天过期）、`sha256:b88f8a...`（无说明页）。
 - 已更新并验证：App-2 / App-11 / App-13 / App-14 / App-15 + 构建机本地实例，
   全部 `healthy`，公网 `/health` 200。
 - 广场 `#26` 返回 6 条工具价目，ASR 0.78 / TTS 3.0 仅显示刊例价，不再返回折扣字段；
@@ -77,6 +77,8 @@ Office 按 1 页保守计费。
   - `GET /v1/files/:id` 200；`DELETE` 返回 `deleted=true` 并清理归属；
     删除后再 GET 返回 400“未绑定，请重新上传”；未绑定 file_id 的 Chat 返回 400 同款提示；
   - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`。
+- 新增公开说明页 `GET /deepseek-tools`（自包含 HTML，不经过 SPA），域名
+  `https://sub2api.xhm.sarl/deepseek-tools` 返回 200，标题与正文正常，SafeLine 未拦截。
 - WAF（sub2api.xhm.sarl → App-15 SafeLine）验证：
   - model-plaza / files / tools/search / tools/fetch / models / messages / chat / responses
     均正常返回业务码（200/401/400），无 `sl-waiting-state` 挑战；

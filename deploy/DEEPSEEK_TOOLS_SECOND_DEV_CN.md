@@ -29,7 +29,7 @@
 | `df4596750` | 修复块价被通用 per-request 路径重复放大 |
 | `e4e96771d` | 文件归属扩展到 Chat / Responses / Files GET/DELETE，账号不可用提示 |
 | `be3d7f4ad` | 归属默认永久（无 expires_after 不设 TTL），响应 `expires_at` 对齐 |
-| 当前静态页提交 | `GET /deepseek-tools` 使用说明页 |
+| `bf9a7ba0b` | `GET /deepseek-tools` 使用说明页 + 本文档 |
 
 查看二开提交：
 
@@ -260,8 +260,8 @@ pnpm run build
 
 当前生产镜像（截至 2026-12-29）：
 
-- 标签：`xj4007/sub2api:dev-main-deepseek-tools-20261229T131552Z`
-- digest：`sha256:b88f8a1eb589e0183d1a62191016d7c63e9f1c5bc3c320f841d2725c714f5d1b`
+- 标签：`xj4007/sub2api:dev-main-deepseek-tools-20261229T151150Z`
+- digest：`sha256:2568d28ed66ba3d9d2d2e66dd114c9a17992fa1a8bc751f718e0912182e1a168`
 - 5 台业务服务器 + 构建机本地实例，全部 healthy。
 
 上线后验证：
