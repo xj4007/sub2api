@@ -83,7 +83,7 @@ git log --oneline e478fb490..HEAD -- backend/internal/handler/deepseek_tools.go 
 | `backend/internal/handler/openai_chat_completions.go` | 请求体 file_id → pin |
 | `backend/internal/handler/openai_gateway_handler.go` | Responses pin；Messages 归属不可用提示改成 400 重传 |
 | `backend/internal/handler/openai_gateway_anthropic_file_owner_test.go` | 适配新提示 |
-| `backend/internal/repository/gateway_cache.go` | 归属键永久（TTL=0 不设过期）、删除接口 |
+| `backend/internal/repository/gateway_cache.go` | 归属键 TTL 与文件 expires_at 对齐（默认 12h）、删除接口 |
 | `backend/internal/server/routes/gateway_composite_pool_policy_test.go` | stub 增加 owner 接口 |
 | `backend/internal/server/routes/gateway_video_read_test.go` | 同上 |
 | `backend/internal/service/account.go` | `CNProviderBalanceUnavailable()`（balance_low / balance_available） |
