@@ -53,3 +53,25 @@ Office 按 1 页保守计费。
 - 对话内 `usage.server_tool_use` 自官方 2026-11-18 起不再计费，本版本已从按次通道移除。
 - Search/Fetch 只有 200 且结果非空才计费；ASR 秒数向上取整。
 - 每次工具调用生成唯一计费请求 ID（不再按 payload 指纹 5 分钟去重），与官方“按次”一致。
+- 分组 model_pricing 的 `per_request_price` 是“每千页 / 每小时 / 每万字符”的块价，
+  DeepSeek 工具回执携带页数/秒数/字符数，计费必须换算到实际单位（`/1000`、`/3600`、
+  `/10000`）。首版曾误走通用 per_request 通道，把块价直接乘页数（1000 倍多收）；
+  已修复并加回归测试 `TestCalculateOpenAIRecordUsageCostDeepseekToolsUsesBlockPrice`。
+
+## 发布记录（2026-12-29）
+
+- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T080651Z`
+  digest `sha256:f7fcd40ad9c32cbe40cec883a2673c36c0abd214886a5b258a9ee8889552da60`
+  （提交 `df4596750`，含块价修复与回归测试）
+- 首版镜像 `sha256:80f33f2bece51f8ebad25184b71c8438877df8c42e35d6298264a9fc6888932d`
+  因下述块价 bug 已被最终镜像替换，勿再部署。
+- 已更新并验证：App-2 / App-11 / App-13 / App-14 / App-15 + 构建机本地实例，
+  全部 `healthy`，公网 `/health` 200。
+- 广场 `#26` 返回 6 条工具价目，其他分组均为 0 条。
+- 端到端计费验证：
+  - `POST /v1/tools/search` 返回 200，记账 `0.005 × 0.75 = 0.00375`；
+  - 15 页 PDF 文档解析原按 22.5 多收，已修正为 `0.0225 × 0.75 = 0.016875`，
+    并将测试误收的 16.858125 退回测试用户（user 1896）余额；
+  - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`；
+  - `/v1/chat/completions` 与 `/v1/messages` 回归正常（token 计费 `0.00007 × 0.75`）。
+- 测试上传的 DeepSeek 文件已通过 `DELETE /v1/files/:id` 删除（返回 `deleted=true`）。
