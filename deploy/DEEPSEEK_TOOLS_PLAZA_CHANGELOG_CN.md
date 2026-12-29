@@ -60,11 +60,12 @@ Office 按 1 页保守计费。
 
 ## 发布记录（2026-12-29）
 
-- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T151150Z`
-  digest `sha256:2568d28ed66ba3d9d2d2e66dd114c9a17992fa1a8bc751f718e0912182e1a168`
-  （提交 `bf9a7ba0b`，含公开说明页、文件归属永久绑定/expires_after 对齐、去折扣标签、文件硬钉、块价修复）
+- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T155543Z`
+  digest `sha256:bf06d2e3ea418fa3cffe7e84c9a75beeeedcb4f9c38b785073727191cc6a7ffc`
+  （提交 `50a96f6ed`，含 12 小时文件保留、公开说明页、文件归属、去折扣标签、文件硬钉、块价修复）
 - 历史镜像（勿部署）：`sha256:80f3...`（块价 bug）、`sha256:f7fcd4...`（归属仅 Messages）、
-  `sha256:507c8d...`（归属 30 天过期）、`sha256:b88f8a...`（无说明页）。
+  `sha256:507c8d...`（归属 30 天过期）、`sha256:b88f8a...`（归属永久）、
+  `sha256:2568d2...`（无 12 小时策略）。
 - 已更新并验证：App-2 / App-11 / App-13 / App-14 / App-15 + 构建机本地实例，
   全部 `healthy`，公网 `/health` 200。
 - 广场 `#26` 返回 6 条工具价目，ASR 0.78 / TTS 3.0 仅显示刊例价，不再返回折扣字段；
@@ -96,4 +97,11 @@ Office 按 1 页保守计费。
   到期后 Redis 键与上游文件都由各自机制清理。
 - 公开说明页 `https://sub2api.xhm.sarl/deepseek-tools` 的“文件有效期”章节已同步。
 - 1 小时过期实测：已上传 OpenAI 形状 / Anthropic 形状各 1 个文件
-  （`file-api-6b9ccfb8...`、`file-api-f6467564...`），待到期后检查上游是否自动删除。
+  （`file-api-6b9ccfb8-c0fa-4da5-a1c8-c921e7df558e`、
+  `file-api-f6467564-2579-450a-b284-220dd07b1807`），创建于 2026-12-29 23:47:40，
+  预计 2026-12-30 00:47:40 过期；到期后检查上游是否自动删除。
+- 12 小时策略验证（2026-12-30 00:05 左右，本地实例）：
+  - 不传 `expires_after`：响应 `expires_at - created_at = 43200` 秒，Redis TTL ≈ 43795；
+  - 传 `expires_after[seconds]=3600`：保留 1 小时，TTL ≈ 4193；
+  - 传 `expires_after[seconds]=2592000`（30 天）：被压到 43200 秒；
+  - Anthropic 形状不返回 `expires_at`，Redis TTL 仍为 12 小时 + 10 分钟宽限 ≈ 43792。
