@@ -808,6 +808,7 @@ func TestEmbeddedFrontendBypassesBareAPIAliases(t *testing.T) {
 		"/messages/count_tokens",
 		"/models/gpt-5.5",
 		"/videos",
+		"/deepseek-tools",
 		"/tts",
 		"/stt",
 		"/custom-voices",

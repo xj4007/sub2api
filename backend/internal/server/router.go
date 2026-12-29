@@ -132,6 +132,8 @@ func registerRoutes(
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)
 	routes.RegisterOpenAIDegradeGuardRoutes(v1, h)
 	routes.RegisterModelIntegrityRoutes(r, v1, h)
+	// DeepSeek 工具 API 使用说明页（通知链接直接打开，不经过 SPA）。
+	registerDeepseekToolsPage(r)
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)
