@@ -60,39 +60,25 @@ Office 按 1 页保守计费。
 
 ## 发布记录（2026-12-29）
 
-- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T095257Z`
-  digest `sha256:507c8dd332c2c4361853a86679fca53eb3d667bf5edddcc085a58105e098cb1a`
-  （提交 `e4e96771d`，含文件归属硬钉、折扣标签移除、块价修复）
-- 历史镜像（勿部署）：`sha256:80f3...`（块价 bug）、`sha256:f7fcd4...`（文件归属仅 Messages）。
+- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T131552Z`
+  digest `sha256:b88f8a1eb589e0183d1a62191016d7c63e9f1c5bc3c320f841d2725c714f5d1b`
+  （提交 `be3d7f4ad`，含文件归属永久绑定/expires_after 对齐、去折扣标签、文件硬钉、块价修复）
+- 历史镜像（勿部署）：`sha256:80f3...`（块价 bug）、`sha256:f7fcd4...`（归属仅 Messages）、
+  `sha256:507c8d...`（归属 30 天过期）。
 - 已更新并验证：App-2 / App-11 / App-13 / App-14 / App-15 + 构建机本地实例，
   全部 `healthy`，公网 `/health` 200。
 - 广场 `#26` 返回 6 条工具价目，ASR 0.78 / TTS 3.0 仅显示刊例价，不再返回折扣字段；
   其他分组均为 0 条。
-- 文件归属端到端验证（本地 + 生产 App-11）：
-  - 上传 PNG/PDF 后 Redis 绑定 `用户ID|账号ID|platform`，TTL 约 30 天；
-  - Chat `content[].type=file` 与 Responses `input_image` 均返回 200，usage_log
-    的 account_id 为上传账号 1150；
-  - `GET /v1/files/:id` 200；`DELETE` 返回 `deleted=true` 且清理绑定；
-    删除后再 GET 返回 400“未绑定，请重新上传”；
-  - 未绑定 file_id 的 Chat 请求返回 400 同款提示；
+- 文件归属端到端验证：
+  - 上传 PNG（无 expires_after）→ Redis 绑定 `用户ID|账号ID|platform`，`TTL=-1`（永久）；
+  - 上传带 `expires_after[seconds]=3600` → 响应带 `expires_at`，归属 TTL 约 4195s；
+  - Chat `content[].type=file`、Responses `input_image` 均返回 200 且 usage_log
+    account_id 为上传账号 1150；
+  - `GET /v1/files/:id` 200；`DELETE` 返回 `deleted=true` 并清理归属；
+    删除后再 GET 返回 400“未绑定，请重新上传”；未绑定 file_id 的 Chat 返回 400 同款提示；
   - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`。
-
-## 文件归属永久绑定（第三轮，2026-12-29）
-
-- 官方 Files API：不传 `expires_after` 时文件**永久有效**；传了则按 1 小时～30 天过期
-  （响应带 `expires_at`）。同一账号下的所有 API Key 共享文件，**账号之间不互通**。
-- 本次把归属缓存对齐官方语义：
-  - 上传未带 `expires_after` 且响应无 `expires_at` → Redis 归属键**不设过期**（永久）；
-  - 带 `expires_after[seconds]` 或响应有 `expires_at` → 归属键按实际过期时间 + 10 分钟
-    宽限设置 TTL；
-  - 仍以 `DELETE /v1/files/:id` 删除成功后清理归属。
-- 因此「用户上传到某个有余额且未停用的 DS 账号」的文件，只要未被删除，网关能一直找回
-  归属并硬钉回该账号；账号停用/余额不足时返回“请重新上传绑定”的提示。
-- 官方配额（单账号）：最多 10,000 个文件、25 GiB；可在 DeepSeek 控制台或
-  `GET /v1/files` 查看与清理。网关不会自动删除文件。
-- WAF 验证（sub2api.xhm.sarl，App-15 SafeLine）：
-  - API 端点（plaza / tools/* / files / chat / messages / models / responses）正常返回
-    200/400/401，无 `sl-waiting-state` 挑战；
-  - 攻击路径 `/.git/config` 仍被 403 拦截（SafeLine 检测日志正常）；
+- WAF（sub2api.xhm.sarl → App-15 SafeLine）验证：
+  - model-plaza / files / tools/search / tools/fetch / models / messages / chat / responses
+    均正常返回业务码（200/401/400），无 `sl-waiting-state` 挑战；
   - 30 次 plaza + 20 次 /v1/models 连发无 465/挑战；
-  - 源站 8080 与域名 443 行为一致。
+  - 攻击路径 `/.git/config` 仍被 403 拦截，SafeLine 检测日志正常。
