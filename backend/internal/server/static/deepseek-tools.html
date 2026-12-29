@@ -152,7 +152,7 @@ kbd{background:var(--card-2);border:1px solid var(--border);border-bottom-width:
   <div class="badges">
     <span class="badge blue">分组：Deepseek官Key(浮动倍率6至75折) #26</span>
     <span class="badge teal">OpenAI / Responses / Anthropic 三协议</span>
-    <span class="badge">按量计费 · 无 token 隐藏费用</span>
+    <span class="badge">按量计费 · 文件默认保留 12 小时</span>
     <span class="badge">更新于 2026-12-29</span>
   </div>
 </div>
@@ -183,6 +183,7 @@ kbd{background:var(--card-2);border:1px solid var(--border);border-bottom-width:
     <div class="mini"><div class="k">鉴权</div><div class="v">Authorization: Bearer &lt;API Key&gt;</div></div>
     <div class="mini"><div class="k">推荐模型</div><div class="v">deepseek-flash</div></div>
     <div class="mini"><div class="k">文件归属</div><div class="v">上传账号硬钉，不跨账号</div></div>
+    <div class="mini"><div class="k">文件保留</div><div class="v">默认 12 小时，到期自动清理</div></div>
   </div>
   <div class="code-wrap">
     <div class="code-head"><span class="lang">bash · 验证 Key</span><button class="copy-btn">复制</button></div>
@@ -207,7 +208,7 @@ kbd{background:var(--card-2);border:1px solid var(--border);border-bottom-width:
       <tr><td>图片 / 文本上传</td><td><code>POST /v1/files</code>（user_data）</td><td>免费</td><td>免费</td><td>后续对话按输入 token 计费</td></tr>
     </tbody>
   </table>
-  <div class="warn"><b>注意：</b>本页展示的是当前价格，官方或站点调整倍率后以模型广场 / 账单页显示为准。TTS 的“限时 5 折”不参与本站结算，本站按官方刊例价 × 分组倍率计算。</div>
+  <div class="warn"><b>注意：</b>本页展示的是当前价格，官方或站点调整倍率后以模型广场 / 账单页显示为准。TTS 的“限时 5 折”不参与本站结算，本站按官方刊例价 × 分组倍率计算。<br>文件上传默认保留 <b>12 小时</b>，到期由上游自动清理，避免长期占用账号配额。</div>
 </section>
 
 <section class="card" id="search">
@@ -445,8 +446,9 @@ print(r.json()[<span class="s">"page_count"</span>])</code></pre>
   <span class="s">"purpose"</span>: <span class="s">"text_recognition"</span>
 }</code></pre>
   </div>
-  <h3>文件有效期</h3>
-  <p>默认<b>永久有效</b>。如需自动清理，可额外传两个字段（必须成对）：</p>
+  <h3>文件有效期（默认 12 小时）</h3>
+  <p>本站对上传文件统一保留 <b>12 小时</b>：如果请求里没有传 <code>expires_after</code>，网关会自动补上 12 小时；如果你传入更短的有效期（≥1 小时），按你的值；如果传入超过 12 小时，会被压到 12 小时。到期后上游会按 <code>expires_at</code> 自动清理，文件不可再引用。</p>
+  <p>你也可以显式传更短的有效期（必须成对）：</p>
   <div class="code-wrap">
     <div class="code-head"><span class="lang">bash · 1 小时后过期</span><button class="copy-btn">复制</button></div>
     <pre><code>curl https://sub2api.xhm.sarl/v1/files \
@@ -456,7 +458,7 @@ print(r.json()[<span class="s">"page_count"</span>])</code></pre>
   -F <span class="s">'purpose=user_data'</span> \
   -F <span class="s">'file=@photo.png'</span></code></pre>
   </div>
-  <p class="lead-note"><code>expires_after[seconds]</code> 取值 3600–2592000（1 小时到 30 天）。不传则永久有效；响应会带 <code>expires_at</code>（Unix 秒）。</p>
+  <p class="lead-note"><code>expires_after[seconds]</code> 官方取值 3600–2592000（1 小时到 30 天）；本站会把最终有效期压到不超过 12 小时（43200 秒）。响应会带 <code>expires_at</code>（Unix 秒）；Anthropic 兼容形状不返回该字段，但同样按 12 小时清理。</p>
   <div class="note"><b>文件归属：</b>文件属于<b>上游 DeepSeek 账号</b>，同一账号的 API Key 共享，不能跨账号使用。本站会把每个 <code>file_id</code> 绑定到上传时的 DS 账号，后续引用自动钉回该账号；如果该账号停用或余额不足，会返回 400 并提示重新上传绑定到可用账号。</div>
 </section>
 
@@ -538,7 +540,7 @@ curl <span class="s">"https://sub2api.xhm.sarl/v1/files/file-api-xxxxxxxx"</span
 curl -X DELETE <span class="s">"https://sub2api.xhm.sarl/v1/files/file-api-xxxxxxxx"</span> \
   -H <span class="s">"Authorization: Bearer $DEEPSEEK_API_KEY"</span></code></pre>
   </div>
-  <div class="ok"><b>建议：</b>官方单账号上限为 10,000 个文件 / 25 GiB。文件默认永久保存，不会自动清理；不用的大文件请及时 DELETE，避免账号配额被占满。</div>
+  <div class="ok"><b>建议：</b>官方单账号上限为 10,000 个文件 / 25 GiB。本站默认 12 小时自动过期，仍建议不用的大文件及时 DELETE，避免短时间大量上传把配额占满。</div>
 </section>
 
 <section class="card" id="server-tools">
@@ -577,6 +579,7 @@ curl -X DELETE <span class="s">"https://sub2api.xhm.sarl/v1/files/file-api-xxxxx
     <details><summary>提示 “该文件尚未绑定到本网关，请重新上传文件后再使用” 怎么办？</summary><p>通常是文件在本次绑定功能上线前上传、或 Redis 归属记录丢失。重新上传一次即可；旧文件本身仍在上游账号里，可在 DeepSeek 控制台清理。</p></details>
     <details><summary>TTS 返回的是二进制而不是 JSON？</summary><p>正常。TTS 成功时响应体就是音频流（wav 或 pcm），请直接写入文件；失败时才会返回 JSON 错误。</p></details>
     <details><summary>为什么 OCR / 文档上传很慢？</summary><p>文档上传时同步完成解析，解析时长取决于页数。请把客户端与中间代理的超时设为上传时间 + 解析时间，建议 ≥300 秒。</p></details>
+    <details><summary>文件上传后能保留多久？到期后我还能用原来的 file_id 吗？</summary><p>本站默认保留 12 小时（自动补 <code>expires_after</code>；你传更短按更短，传更长压到 12 小时）。到期后上游自动清理，原 <code>file_id</code> 失效，需要重新上传。文件列表/详情也会查不到。</p></details>
     <details><summary>可以跨账号使用 file_id 吗？</summary><p>不可以。DeepSeek 的文件归属于上传账号，同一账号的 API Key 共享；不同账号之间不互通。本站会按 file_id 绑定上传账号，自动钉回。</p></details>
   </div>
 </section>

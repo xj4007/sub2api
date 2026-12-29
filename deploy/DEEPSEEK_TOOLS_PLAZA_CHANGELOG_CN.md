@@ -84,3 +84,16 @@ Office 按 1 页保守计费。
     均正常返回业务码（200/401/400），无 `sl-waiting-state` 挑战；
   - 30 次 plaza + 20 次 /v1/models 连发无 465/挑战；
   - 攻击路径 `/.git/config` 仍被 403 拦截，SafeLine 检测日志正常。
+
+## 文件保留策略调整（第四轮，2026-12-29）
+
+- `/v1/files` 上传统一保留 **12 小时**：
+  - 未传 `expires_after`：网关自动补 `expires_after[anchor]=created_at`、
+    `expires_after[seconds]=43200`；
+  - 客户端传 1 小时～12 小时：保留客户端值；
+  - 客户端传超过 12 小时：压到 43200 秒，避免长期占用上游账号配额。
+- 归属缓存 TTL 与 `expires_at` / `expires_after` 对齐（另加 10 分钟宽限），
+  到期后 Redis 键与上游文件都由各自机制清理。
+- 公开说明页 `https://sub2api.xhm.sarl/deepseek-tools` 的“文件有效期”章节已同步。
+- 1 小时过期实测：已上传 OpenAI 形状 / Anthropic 形状各 1 个文件
+  （`file-api-6b9ccfb8...`、`file-api-f6467564...`），待到期后检查上游是否自动删除。

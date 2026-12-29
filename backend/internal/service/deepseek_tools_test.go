@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -275,14 +276,19 @@ func TestForwardDeepseekToolsRequest_AnthropicFilesPassthrough(t *testing.T) {
 	require.Equal(t, "files-api-2025-04-14", gotBeta)
 	require.Equal(t, "2023-06-01", gotVersion)
 	require.Equal(t, "Bearer sk-dstest", gotAuth)
-	require.Equal(t, body, gotBody)
+	// 上传体自动补 12 小时 expires_after；文件部分与 boundary 保持原样。
+	require.Contains(t, string(gotBody), `name="expires_after[anchor]"`)
+	require.Contains(t, string(gotBody), `name="expires_after[seconds]"`)
+	require.Contains(t, string(gotBody), "43200")
+	require.Contains(t, string(gotBody), "name=\"file\"; filename=\"a.png\"")
+	require.Contains(t, string(gotBody), "PNG")
 	require.Equal(t, `{"id":"file-api-1","type":"file","size_bytes":70,"created_at":"2026-11-17T04:20:28.705+00:00","filename":"a.png","mime_type":"image/png"}`, rec.Body.String(), "Anthropic shaped response must pass through unchanged")
 	require.Empty(t, result.Usage.Kind, "files endpoints are not billed")
 
 	// 归属必须在上传响应 flush 之前写入，否则紧随其后的 /v1/messages 可能查不到。
 	require.Equal(t, 0, writtenBytesAtBind, "owner must be recorded before the upload response is written")
 	require.Equal(t, fakeAnthropicFileOwnerEntry{ownerUserID: 7, accountID: account.ID, platform: PlatformDeepseek}, cache.owners["file-api-1"])
-	require.Equal(t, anthropicFileOwnerTTL, cache.ttls["file-api-1"])
+	require.Equal(t, time.Duration(deepseekFileDefaultExpirySeconds)*time.Second+deepseekFileOwnerExpiryGrace, cache.ttls["file-api-1"])
 
 	// 归属按用户生效：上传用户解析命中；其他用户引用同一 file_id 被判为他人的文件。
 	fileBody := []byte(`{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"file-api-1"}}]}]}`)
@@ -314,6 +320,6 @@ func TestForwardDeepseekToolsRequest_FilesWithoutBetaStaysOpenAIBindsOwner(t *te
 	require.Equal(t, "/v1/files", gotPath, "requests without the Files beta header keep the OpenAI compatible path")
 	// OpenAI 形状上传同样记录归属：Chat/Responses 引用 file_id 时也需要硬钉回上传账号。
 	require.Equal(t, 1, cache.setCall)
-	require.Zero(t, cache.ttls["file-api-2"], "无 expires_after 的上传按官方永久有效绑定")
+	require.Equal(t, time.Duration(deepseekFileDefaultExpirySeconds)*time.Second+deepseekFileOwnerExpiryGrace, cache.ttls["file-api-2"], "未传 expires_after 的上传默认保留 12 小时")
 	require.Equal(t, fakeAnthropicFileOwnerEntry{ownerUserID: 7, accountID: newDeepseekToolsTestAccount(server.URL).ID, platform: PlatformDeepseek}, cache.owners["file-api-2"])
 }

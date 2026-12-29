@@ -12,9 +12,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// defaultFileOwnerTTL 是 file_id → 上传账号归属的缓存有效期。官方文件不传
-// expires_after 时永久有效，因此默认不设过期（0 = Redis 不过期）；上传带
-// expires_after[seconds] 时按实际过期时间设置（另加少量宽限）。
+// defaultFileOwnerTTL 是 file_id → 上传账号归属的缓存有效期。上传路径由
+// ensureDeepseekFileExpiry 统一注入 12 小时 expires_after，归属键按实际
+// expires_at 设置；0 仅用于没有上传表单的旧调用/测试（Redis 不过期）。
 const defaultFileOwnerTTL = time.Duration(0)
 
 // anthropicFileOwnerTTL 保留给旧调用方/测试，等价于默认有效期。

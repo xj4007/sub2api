@@ -16,7 +16,7 @@
 4. **文件归属硬钉**：`/v1/files` 上传后把 `file_id` 绑定到上传用户 + 上游 DS 账号；Chat / Responses / Anthropic Messages / Files GET / Files DELETE 都钉回上传账号，账号不可用时提示重新上传绑定。
 5. **独立说明页**：`GET /deepseek-tools` 提供公开静态 HTML 使用说明（不经过前端 SPA）。
 
-> 文件本身归属于上游 DeepSeek 账号，不跨账号；官方单账号上限 10,000 个文件、25 GiB。归属键默认永久（不设 TTL），带 `expires_after` 时按官方过期时间 + 10 分钟宽限设置 TTL。
+> 文件本身归属于上游 DeepSeek 账号，不跨账号；官方单账号上限 10,000 个文件、25 GiB。网关对上传文件默认补 `expires_after[anchor]=created_at` + `expires_after[seconds]=43200`（12 小时），客户端传更短按更短、传更长压到 12 小时；归属键按实际 `expires_at` + 10 分钟宽限设置 TTL，到期后上游自动清理。
 
 ---
 
@@ -123,8 +123,8 @@ git log --oneline e478fb490..HEAD -- backend/internal/handler/deepseek_tools.go 
 ### 4.2 文件归属
 
 - 上传成功时写 Redis：`deepseek_file_owner:<file_id>` = `用户ID|账号ID|platform`。
-- 不传 `expires_after` 且响应无 `expires_at`：TTL=0（永久）。
-- 传 `expires_after[seconds]`：按该秒数 + 10 分钟宽限；响应有 `expires_at` 时优先用 `expires_at`。
+- 上传前由 `ensureDeepseekFileExpiry` 统一补 12 小时 `expires_after`：未传则注入 43200；传更短（≥3600）保留；传更长压到 43200。
+- 归属 TTL：响应有 `expires_at` 时按剩余时间 + 10 分钟宽限；否则按请求体 `expires_after[seconds]` + 10 分钟宽限。
 - 请求解析优先级：Chat `content[].type=file`；Responses `input_image` / `input_file` / tool output image；Messages `image` / `document` `source.type=file`。
 - 归属用户要匹配请求用户；别人引用同一 file_id → 403。
 - 归属账号不可用（不存在/非 active/不可调度/`balance_low`/`balance_available=false`）→ 400 `FileOwnerReuploadMessage`。
@@ -285,8 +285,8 @@ WAF：`sub2api.xhm.sarl` 的 SafeLine 站点策略（policy id 6，名称 `sub2a
 
 ## 8. 已知边界
 
-- 文件默认永久保存，但官方单账号上限 10,000 个 / 25 GiB；不自动清理，需用户 DELETE 或运营清理。
+- 文件默认 12 小时自动过期（上游按 `expires_at` 清理），降低 10,000 个 / 25 GiB 配额压力；仍建议用户主动 DELETE 大文件。
 - `GET /v1/files`（列表）没有 file_id，不能硬钉；多账号池下只看到当前选中账号的文件。
 - TTS 仅开放 HTTP 整段合成；WebSocket 流式未在网关开放。
-- 旧文件（本次上线前上传）没有归属键，Chat/Responses/Files 会提示重新上传。
-- 归属键默认永久，Redis 内存会随文件数增长；官方单账号上限 10,000，总体可控，但清理旧键需在删除文件时触发。
+- 旧文件（本次上线前上传）没有归属键，Chat/Responses/Files 会提示重新上传；旧文件不受 12 小时策略影响，仍按上传时的 expires_after（或永久）保留。
+- 归属键 TTL 与文件有效期对齐（默认 12 小时 + 10 分钟宽限）；到期后 Redis 键自动消失，无需额外清理。

@@ -58,6 +58,12 @@ func (s *OpenAIGatewayService) ForwardDeepseekToolsRequest(ctx context.Context, 
 		return nil, fmt.Errorf("account platform %s is not supported for deepseek tools", account.Platform)
 	}
 	endpoint, fileID := splitDeepseekToolsEndpoint(endpoint)
+	// 文件上传统一保留 12 小时：未传 expires_after 时补默认值，传更长时压到
+	// 12 小时，避免长期占用上游账号的 10,000 文件 / 25 GiB 配额。注入后的
+	// body 同时用于上游请求、计费页数解析和归属 TTL 计算。
+	if endpoint == "files_create" {
+		body = ensureDeepseekFileExpiry(contentType, body)
+	}
 	// Anthropic 兼容 Files 语义分流：请求带 anthropic-beta: files-api-2025-04-14
 	// （DSH 等按官方 Anthropic Files API 形状的客户端）时，files_* 转发到上游
 	// {anthropic_base}/v1/files——官方该端点免 purpose 且返回 Anthropic 形状；
