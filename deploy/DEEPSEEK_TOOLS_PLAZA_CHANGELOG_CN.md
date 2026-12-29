@@ -60,38 +60,19 @@ Office 按 1 页保守计费。
 
 ## 发布记录（2026-12-29）
 
-- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T080651Z`
-  digest `sha256:f7fcd40ad9c32cbe40cec883a2673c36c0abd214886a5b258a9ee8889552da60`
-  （提交 `df4596750`，含块价修复与回归测试）
-- 首版镜像 `sha256:80f33f2bece51f8ebad25184b71c8438877df8c42e35d6298264a9fc6888932d`
-  因下述块价 bug 已被最终镜像替换，勿再部署。
+- 最终镜像：`xj4007/sub2api:dev-main-deepseek-tools-20261229T095257Z`
+  digest `sha256:507c8dd332c2c4361853a86679fca53eb3d667bf5edddcc085a58105e098cb1a`
+  （提交 `e4e96771d`，含文件归属硬钉、折扣标签移除、块价修复）
+- 历史镜像（勿部署）：`sha256:80f3...`（块价 bug）、`sha256:f7fcd4...`（文件归属仅 Messages）。
 - 已更新并验证：App-2 / App-11 / App-13 / App-14 / App-15 + 构建机本地实例，
   全部 `healthy`，公网 `/health` 200。
-- 广场 `#26` 返回 6 条工具价目，其他分组均为 0 条。
-- 端到端计费验证：
-  - `POST /v1/tools/search` 返回 200，记账 `0.005 × 0.75 = 0.00375`；
-  - 15 页 PDF 文档解析原按 22.5 多收，已修正为 `0.0225 × 0.75 = 0.016875`，
-    并将测试误收的 16.858125 退回测试用户（user 1896）余额；
-  - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`；
-  - `/v1/chat/completions` 与 `/v1/messages` 回归正常（token 计费 `0.00007 × 0.75`）。
-- 测试上传的 DeepSeek 文件已通过 `DELETE /v1/files/:id` 删除（返回 `deleted=true`）。
-
-## 文件归属绑定（第二轮，2026-12-29）
-
-- 广场工具价目不再展示 ASR/TTS 的“限时 0.39 / 1.5”折扣标签，只显示官方刊例价。
-- `/v1/files` 上传（OpenAI 形状与 Anthropic 形状）成功后统一写 Redis 归属
-  `deepseek_file_owner:<file_id>`，值为 `用户ID|账号ID|platform`；TTL 取上传表单的
-  `expires_after[seconds]`（1h–30 天），缺失时默认 30 天。
-- 以下请求会按 `file_id` 硬钉回上传账号，不再随机落到账号池中的其他账号：
-  - Anthropic `/v1/messages`：`image`/`document` 的 `source.type=file`（原有）；
-  - Chat `/v1/chat/completions`：`content[]` 中 `{"type":"file","file_id":...}`；
-  - Responses：`input_image` / `input_file` 的 `file_id`（含 `function_call_output`
-    与 `custom_tool_call_output` 内的图片块）；
-  - `GET /v1/files/:file_id`、`DELETE /v1/files/:file_id`（删除成功后清理归属键）。
-- 归属账号不可用（账号停用/不可调度、`balance_low` 标记、余额快照
-  `balance_available=false`）或硬钉选号失败时，返回 400 并提示：
-  “该文件绑定的上游账号已不可用（停用或余额不足），请重新上传文件以绑定可用账号后再试。”
-- 未绑定/旧格式 file_id：DeepSeek 分组返回 400 提示重新上传；composite 分组宽松
-  处理（查不到归属时走原调度，避免误伤其他平台 file_id）。
-- `GET /v1/files`（列表）没有 file_id，无法硬钉，仍按普通调度；多账号池下列表
-  可能只看到当前选中账号的文件。
+- 广场 `#26` 返回 6 条工具价目，ASR 0.78 / TTS 3.0 仅显示刊例价，不再返回折扣字段；
+  其他分组均为 0 条。
+- 文件归属端到端验证（本地 + 生产 App-11）：
+  - 上传 PNG/PDF 后 Redis 绑定 `用户ID|账号ID|platform`，TTL 约 30 天；
+  - Chat `content[].type=file` 与 Responses `input_image` 均返回 200，usage_log
+    的 account_id 为上传账号 1150；
+  - `GET /v1/files/:id` 200；`DELETE` 返回 `deleted=true` 且清理绑定；
+    删除后再 GET 返回 400“未绑定，请重新上传”；
+  - 未绑定 file_id 的 Chat 请求返回 400 同款提示；
+  - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`。
