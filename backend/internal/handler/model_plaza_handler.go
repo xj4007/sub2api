@@ -77,13 +77,12 @@ type modelPlazaModel struct {
 
 // modelPlazaToolPricing 是广场“工具接口”子表单行（白名单字段）。
 type modelPlazaToolPricing struct {
-	Name                  string   `json:"name"`
-	Endpoint              string   `json:"endpoint"`
-	Method                string   `json:"method"`
-	Unit                  string   `json:"unit"`
-	Price                 *float64 `json:"price"`
-	OfficialPrice         float64  `json:"official_price"`
-	OfficialDiscountPrice *float64 `json:"official_discount_price,omitempty"`
+	Name          string   `json:"name"`
+	Endpoint      string   `json:"endpoint"`
+	Method        string   `json:"method"`
+	Unit          string   `json:"unit"`
+	Price         *float64 `json:"price"`
+	OfficialPrice float64  `json:"official_price"`
 }
 
 // modelPlazaGroup 广场分组条目（白名单字段）。
@@ -258,13 +257,12 @@ func toModelPlazaTools(tools []service.PlazaToolPricing) []modelPlazaToolPricing
 	for i := range tools {
 		tool := &tools[i]
 		out = append(out, modelPlazaToolPricing{
-			Name:                  tool.Name,
-			Endpoint:              tool.Endpoint,
-			Method:                tool.Method,
-			Unit:                  string(tool.Unit),
-			Price:                 tool.Price,
-			OfficialPrice:         tool.OfficialPrice,
-			OfficialDiscountPrice: tool.OfficialDiscountPrice,
+			Name:          tool.Name,
+			Endpoint:      tool.Endpoint,
+			Method:        tool.Method,
+			Unit:          string(tool.Unit),
+			Price:         tool.Price,
+			OfficialPrice: tool.OfficialPrice,
 		})
 	}
 	return out

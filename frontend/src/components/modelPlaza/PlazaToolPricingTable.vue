@@ -59,12 +59,6 @@
               class="border-l border-gray-100 px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400"
             >
               {{ formatPrice(tool.official_price) }}
-              <span
-                v-if="tool.official_discount_price != null"
-                class="ml-1 rounded bg-amber-50 px-1 py-0.5 font-sans text-[10px] text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
-              >
-                {{ t('modelPlaza.tools.promoPrice', { price: formatPrice(tool.official_discount_price) }) }}
-              </span>
             </td>
             <td
               class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle font-mono text-xs dark:border-dark-700/60"

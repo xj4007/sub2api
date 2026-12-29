@@ -22,7 +22,6 @@ function tool(overrides: Partial<PlazaToolPricing> = {}): PlazaToolPricing {
     unit: 'per_1k_calls',
     price: 5,
     official_price: 5,
-    official_discount_price: null,
     ...overrides
   }
 }
@@ -63,22 +62,4 @@ describe('PlazaToolPricingTable', () => {
     wrapper.unmount()
   })
 
-  it('shows the limited-time official price badge for ASR/TTS', () => {
-    const wrapper = mountTable(
-      [
-        tool({
-          name: 'deepseek-tools-asr',
-          unit: 'per_hour',
-          price: 0.78,
-          official_price: 0.78,
-          official_discount_price: 0.39
-        })
-      ],
-      1
-    )
-    const text = wrapper.text()
-    expect(text).toContain('modelPlaza.tools.promoPrice')
-    expect(text).toContain('0.39')
-    wrapper.unmount()
-  })
 })

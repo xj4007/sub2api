@@ -37,18 +37,14 @@ type DeepseekToolSpec struct {
 	Endpoint string
 	Method   string
 	Unit     DeepseekToolUnit
-	// OfficialPrice 是官方当前价（人民币，每个计费单位）。
+	// OfficialPrice 是官方价（人民币，每个计费单位）。
 	OfficialPrice float64
-	// OfficialDiscountPrice 是官方限时折扣价；没有折扣时为 nil。
-	OfficialDiscountPrice *float64
 	// DefaultPrice 是分组未配置时的计费基准价（每个计费单位）。ASR/TTS 固定
 	// 取刊例价，避免限时折扣结束后亏损。
 	DefaultPrice float64
 	// BillingEndpoint 是该工具在计费链路中的 endpoint key。
 	BillingEndpoint string
 }
-
-func deepseekToolPricePtr(v float64) *float64 { return &v }
 
 // deepseekToolCatalog 是工具接口的展示顺序与官方参考价来源。
 var deepseekToolCatalog = []DeepseekToolSpec{
@@ -80,24 +76,22 @@ var deepseekToolCatalog = []DeepseekToolSpec{
 		BillingEndpoint: "ocr",
 	},
 	{
-		Name:                  DeepseekToolASR,
-		Endpoint:              "/v1/tools/asr",
-		Method:                "POST",
-		Unit:                  DeepseekToolUnitPerHour,
-		OfficialPrice:         0.78,
-		OfficialDiscountPrice: deepseekToolPricePtr(0.39),
-		DefaultPrice:          0.78,
-		BillingEndpoint:       "asr",
+		Name:            DeepseekToolASR,
+		Endpoint:        "/v1/tools/asr",
+		Method:          "POST",
+		Unit:            DeepseekToolUnitPerHour,
+		OfficialPrice:   0.78,
+		DefaultPrice:    0.78,
+		BillingEndpoint: "asr",
 	},
 	{
-		Name:                  DeepseekToolTTS,
-		Endpoint:              "/v1/tools/tts",
-		Method:                "POST",
-		Unit:                  DeepseekToolUnitPer10KChars,
-		OfficialPrice:         3.0,
-		OfficialDiscountPrice: deepseekToolPricePtr(1.5),
-		DefaultPrice:          3.0,
-		BillingEndpoint:       "tts",
+		Name:            DeepseekToolTTS,
+		Endpoint:        "/v1/tools/tts",
+		Method:          "POST",
+		Unit:            DeepseekToolUnitPer10KChars,
+		OfficialPrice:   3.0,
+		DefaultPrice:    3.0,
+		BillingEndpoint: "tts",
 	},
 	{
 		Name:          DeepseekToolFileParse,

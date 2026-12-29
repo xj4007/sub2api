@@ -236,6 +236,8 @@ func (c *comboCacheAndStore) GetAnthropicFileOwner(_ context.Context, _ string) 
 	return 0, 0, "", false, nil
 }
 
+func (c *comboCacheAndStore) DeleteAnthropicFileOwner(_ context.Context, _ string) error { return nil }
+
 func (c *comboCacheAndStore) SetCyberSessionBlocked(ctx context.Context, block CyberSessionBlock, ttl time.Duration) error {
 	return c.store.SetCyberSessionBlocked(ctx, block, ttl)
 }

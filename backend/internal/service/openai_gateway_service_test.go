@@ -4153,3 +4153,6 @@ func TestHandleCompatErrorResponseCyberPolicyEarlyReturn(t *testing.T) {
 	require.NotContains(t, gotMsg, "Upstream request failed")
 	require.NotNil(t, GetOpsCyberPolicy(c))
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c stubGatewayCache) DeleteAnthropicFileOwner(context.Context, string) error { return nil }

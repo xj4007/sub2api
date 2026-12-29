@@ -167,3 +167,6 @@ func (c StubSessionLimitCache) SetWindowCost(_ context.Context, _ int64, _ float
 func (c StubSessionLimitCache) GetWindowCostBatch(_ context.Context, _ []int64) (map[int64]float64, error) {
 	return nil, nil
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c StubGatewayCache) DeleteAnthropicFileOwner(context.Context, string) error { return nil }

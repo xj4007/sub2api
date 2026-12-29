@@ -778,6 +778,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 原请求 ctx 的候选池 immutable，不把选中账号写回。非池请求恒不生效。
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	// Responses 请求引用 file_id（input_image/input_file）时硬钉回上传账号；
+	// 上传账号不可用时提示重新上传文件。
+	fileOwnerPin, fileOwnerRejected := h.resolveFileOwnerPin(c, apiKey, service.FileRefResponses, body)
+	if fileOwnerRejected {
+		return
+	}
 	selectionCtx := c.Request.Context()
 	var (
 		requestPayloadHashComputed bool
@@ -825,6 +831,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
+				return
+			}
+			if h.rejectPinnedFileOwnerUnavailable(c, fileOwnerPin, streamStarted) {
 				return
 			}
 			reqLog.Warn("openai.account_select_failed",
@@ -1753,7 +1762,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					zap.Int64("anthropic_file_owner_account_id", fileOwnerID),
 					zap.String("anthropic_file_owner_platform", fileOwnerPlatform),
 				)
-				h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Anthropic file owner account is unavailable", streamStarted)
+				h.anthropicStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", service.FileOwnerReuploadMessage, streamStarted)
 				return
 			}
 			selection, scheduleDecision, err = h.gatewayService.SelectAnthropicFileOwnerAccount(

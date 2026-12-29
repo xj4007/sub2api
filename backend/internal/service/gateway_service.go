@@ -579,6 +579,8 @@ type GatewayCache interface {
 	// 旧格式（值中无归属用户）或归属字段非法时返回 ok=false 且 err=nil，使
 	// service 层可区分"无归属"与真实读取失败。
 	GetAnthropicFileOwner(ctx context.Context, fileID string) (ownerUserID int64, accountID int64, platform string, ok bool, err error)
+	// DeleteAnthropicFileOwner 在文件删除成功后清理归属记录。
+	DeleteAnthropicFileOwner(ctx context.Context, fileID string) error
 }
 
 // GatewayStickySessionCompareCache is an optional GatewayCache capability. The

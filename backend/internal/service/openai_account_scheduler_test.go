@@ -4168,3 +4168,8 @@ func TestOpenAISelectionFilterStats_SummaryWithoutBreakdownIsUnchanged(t *testin
 	require.Equal(t, "pool=3, filtered: model_rate_limited=2 runtime_blocked=1, selection_order_empty", withExtra,
 		"the trailing stage marker must stay last when no breakdown exists")
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c schedulerTestGatewayCache) DeleteAnthropicFileOwner(context.Context, string) error {
+	return nil
+}

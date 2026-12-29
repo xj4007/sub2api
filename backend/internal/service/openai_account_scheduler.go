@@ -2273,6 +2273,20 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
 	}
+	// 文件归属硬钉：请求引用的 file_id 已绑定到上传账号时，只允许该账号，
+	// 不考虑换号（换号后 file_id 在上游不存在）。该账号失败/被排除时返回
+	// ErrNoAvailableAccounts，由 handler 提示用户重新上传文件。
+	if pin, ok := FileOwnerPinFromContext(ctx); ok {
+		decision := OpenAIAccountScheduleDecision{Layer: openAIAccountScheduleLayerSessionSticky}
+		if _, excluded := excludedIDs[pin.AccountID]; excluded {
+			return nil, decision, ErrNoAvailableAccounts
+		}
+		selection, decision, err := s.SelectFileOwnerAccount(ctx, groupID, pin.AccountID, pin.Platform, requestedModel)
+		if err != nil {
+			return nil, decision, ErrNoAvailableAccounts
+		}
+		return selection, decision, nil
+	}
 	return s.selectAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }
 

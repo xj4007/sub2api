@@ -60,8 +60,6 @@ export interface PlazaToolPricing {
   price: number | null
   /** 官方价（不乘倍率）。 */
   official_price: number
-  /** 官方限时折扣价；没有折扣时为 null/缺省。 */
-  official_discount_price?: number | null
 }
 
 export interface PlazaModel {

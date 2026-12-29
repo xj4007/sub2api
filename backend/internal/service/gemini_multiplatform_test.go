@@ -1018,3 +1018,8 @@ func TestGeminiMessagesCompatService_isModelSupportedByAccount(t *testing.T) {
 		})
 	}
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c mockGatewayCacheForGemini) DeleteAnthropicFileOwner(context.Context, string) error {
+	return nil
+}

@@ -282,3 +282,7 @@ func TestWithOpenAIWSStateStoreRedisTimeout_WithParentContext(t *testing.T) {
 	_, ok := ctx.Deadline()
 	require.True(t, ok, "应附加短超时")
 }
+
+func (c *openAIWSStateStoreTimeoutProbeCache) DeleteAnthropicFileOwner(_ context.Context, _ string) error {
+	return nil
+}

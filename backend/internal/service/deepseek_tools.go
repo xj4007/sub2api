@@ -147,9 +147,15 @@ func (s *OpenAIGatewayService) ForwardDeepseekToolsRequest(ctx context.Context, 
 		return nil, err
 	}
 	// 归属记录必须在响应 flush 之前写入，否则客户端拿到 file_id 后立即发起的
-	// /v1/messages 可能先于缓存写入到达。失败只记日志，不影响上传响应。
-	if anthropicFiles && endpoint == "files_create" && success {
-		s.recordAnthropicFileOwner(ctx, userID, account, groupID, data)
+	// /v1/messages、Chat、Responses 请求可能先于缓存写入到达。OpenAI 形状与
+	// Anthropic 形状的上传都记录（按 expires_after[seconds] 或默认 30 天）。
+	// 失败只记日志，不影响上传响应。
+	if endpoint == "files_create" && success {
+		s.recordFileOwner(ctx, userID, account, groupID, data, DeepseekFileOwnerTTL(contentType, body))
+	}
+	// 文件删除成功后清理归属，避免旧 file_id 继续硬钉到已删除文件。
+	if endpoint == "files_delete" && success {
+		s.DeleteFileOwner(ctx, fileID)
 	}
 	writeGrokMediaResponse(c, resp, data, s.responseHeaderFilter)
 	return &DeepseekToolsForwardResult{

@@ -984,3 +984,8 @@ func geminiTestMustJSON(t *testing.T, v any) string {
 	require.NoError(t, err)
 	return string(b)
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c *geminiResponsesStateMemoryCache) DeleteAnthropicFileOwner(context.Context, string) error {
+	return nil
+}

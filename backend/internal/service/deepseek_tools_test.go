@@ -296,7 +296,7 @@ func TestForwardDeepseekToolsRequest_AnthropicFilesPassthrough(t *testing.T) {
 	require.Equal(t, AnthropicFileOwnerForeign, decision)
 }
 
-func TestForwardDeepseekToolsRequest_FilesWithoutBetaStaysOpenAI(t *testing.T) {
+func TestForwardDeepseekToolsRequest_FilesWithoutBetaStaysOpenAIBindsOwner(t *testing.T) {
 	var gotPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -312,6 +312,8 @@ func TestForwardDeepseekToolsRequest_FilesWithoutBetaStaysOpenAI(t *testing.T) {
 	_, err := svc.ForwardDeepseekToolsRequest(context.Background(), c, newDeepseekToolsTestAccount(server.URL), nil, 7, "files_create", body, "multipart/form-data; boundary=b")
 	require.NoError(t, err)
 	require.Equal(t, "/v1/files", gotPath, "requests without the Files beta header keep the OpenAI compatible path")
-	require.Zero(t, cache.setCall, "OpenAI shaped file responses must not create Anthropic owner bindings")
-	require.Empty(t, cache.owners)
+	// OpenAI 形状上传同样记录归属：Chat/Responses 引用 file_id 时也需要硬钉回上传账号。
+	require.Equal(t, 1, cache.setCall)
+	require.Equal(t, defaultFileOwnerTTL, cache.ttls["file-api-2"])
+	require.Equal(t, fakeAnthropicFileOwnerEntry{ownerUserID: 7, accountID: newDeepseekToolsTestAccount(server.URL).ID, platform: PlatformDeepseek}, cache.owners["file-api-2"])
 }

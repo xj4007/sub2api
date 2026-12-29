@@ -489,6 +489,16 @@ func (c *videoRouteStickyCache) GetReasoningContent(context.Context, string) (st
 	return "", nil
 }
 
+func (c *videoRouteStickyCache) SetAnthropicFileOwner(context.Context, string, int64, int64, string, time.Duration) error {
+	return nil
+}
+func (c *videoRouteStickyCache) GetAnthropicFileOwner(context.Context, string) (int64, int64, string, bool, error) {
+	return 0, 0, "", false, nil
+}
+func (c *videoRouteStickyCache) DeleteAnthropicFileOwner(context.Context, string) error {
+	return nil
+}
+
 type videoRouteCapturedCall struct {
 	accountID int64
 	method    string

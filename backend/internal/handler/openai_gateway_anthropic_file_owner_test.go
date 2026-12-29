@@ -206,3 +206,6 @@ func TestRejectAnthropicMessagesFileOwner(t *testing.T) {
 		require.Contains(t, rec.Body.String(), tt.message)
 	}
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c handlerFileOwnerCache) DeleteAnthropicFileOwner(context.Context, string) error { return nil }

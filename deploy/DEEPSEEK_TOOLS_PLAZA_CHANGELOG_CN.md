@@ -75,3 +75,23 @@ Office 按 1 页保守计费。
   - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`；
   - `/v1/chat/completions` 与 `/v1/messages` 回归正常（token 计费 `0.00007 × 0.75`）。
 - 测试上传的 DeepSeek 文件已通过 `DELETE /v1/files/:id` 删除（返回 `deleted=true`）。
+
+## 文件归属绑定（第二轮，2026-12-29）
+
+- 广场工具价目不再展示 ASR/TTS 的“限时 0.39 / 1.5”折扣标签，只显示官方刊例价。
+- `/v1/files` 上传（OpenAI 形状与 Anthropic 形状）成功后统一写 Redis 归属
+  `deepseek_file_owner:<file_id>`，值为 `用户ID|账号ID|platform`；TTL 取上传表单的
+  `expires_after[seconds]`（1h–30 天），缺失时默认 30 天。
+- 以下请求会按 `file_id` 硬钉回上传账号，不再随机落到账号池中的其他账号：
+  - Anthropic `/v1/messages`：`image`/`document` 的 `source.type=file`（原有）；
+  - Chat `/v1/chat/completions`：`content[]` 中 `{"type":"file","file_id":...}`；
+  - Responses：`input_image` / `input_file` 的 `file_id`（含 `function_call_output`
+    与 `custom_tool_call_output` 内的图片块）；
+  - `GET /v1/files/:file_id`、`DELETE /v1/files/:file_id`（删除成功后清理归属键）。
+- 归属账号不可用（账号停用/不可调度、`balance_low` 标记、余额快照
+  `balance_available=false`）或硬钉选号失败时，返回 400 并提示：
+  “该文件绑定的上游账号已不可用（停用或余额不足），请重新上传文件以绑定可用账号后再试。”
+- 未绑定/旧格式 file_id：DeepSeek 分组返回 400 提示重新上传；composite 分组宽松
+  处理（查不到归属时走原调度，避免误伤其他平台 file_id）。
+- `GET /v1/files`（列表）没有 file_id，无法硬钉，仍按普通调度；多账号池下列表
+  可能只看到当前选中账号的文件。

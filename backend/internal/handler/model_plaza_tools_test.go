@@ -12,7 +12,6 @@ import (
 // 前端据此显示“按次/按页/每小时/每万字符”。
 func TestToModelPlazaGroupDTOIncludesTools(t *testing.T) {
 	price := 5.0
-	discount := 0.39
 	g := service.PlazaGroup{
 		ID:       26,
 		Name:     "Deepseek官Key",
@@ -27,13 +26,12 @@ func TestToModelPlazaGroupDTOIncludesTools(t *testing.T) {
 				OfficialPrice: 5,
 			},
 			{
-				Name:                  service.DeepseekToolASR,
-				Endpoint:              "/v1/tools/asr",
-				Method:                "POST",
-				Unit:                  service.DeepseekToolUnitPerHour,
-				Price:                 &price,
-				OfficialPrice:         0.78,
-				OfficialDiscountPrice: &discount,
+				Name:          service.DeepseekToolASR,
+				Endpoint:      "/v1/tools/asr",
+				Method:        "POST",
+				Unit:          service.DeepseekToolUnitPerHour,
+				Price:         &price,
+				OfficialPrice: 0.78,
 			},
 		},
 	}
@@ -43,15 +41,11 @@ func TestToModelPlazaGroupDTOIncludesTools(t *testing.T) {
 	require.Equal(t, "per_1k_calls", dto.Tools[0].Unit)
 	require.Equal(t, "/v1/tools/search", dto.Tools[0].Endpoint)
 	require.NotNil(t, dto.Tools[0].Price)
-	require.Nil(t, dto.Tools[0].OfficialDiscountPrice)
 	require.Equal(t, "per_hour", dto.Tools[1].Unit)
-	require.NotNil(t, dto.Tools[1].OfficialDiscountPrice)
-	require.InDelta(t, 0.39, *dto.Tools[1].OfficialDiscountPrice, 1e-9)
 
 	raw, err := json.Marshal(dto)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"tools"`)
-	require.Contains(t, string(raw), `"official_discount_price":0.39`)
 
 	// 未配置工具的分组不输出 tools 字段。
 	empty := toModelPlazaGroupDTO(&service.PlazaGroup{ID: 1, Platform: service.PlatformOpenAI}, nil)

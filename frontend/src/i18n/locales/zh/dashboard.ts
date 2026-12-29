@@ -725,8 +725,7 @@ export default {
       subtitle: '按官方口径计费，实付 = 单价 × 分组倍率',
       endpoint: '接口',
       unit: '计费方式',
-      note: 'ASR/TTS 按官方刊例价计费，官方限时 5 折价仅供对比。文件解析按上传文档页数计费；user_data（图片、纯文本、表格、电子书）不计费。',
-      promoPrice: '限时 {price}',
+      note: 'ASR/TTS 按官方刊例价计费。文件解析按上传文档页数计费；user_data（图片、纯文本、表格、电子书）不计费。',
       units: {
         per1kCalls: '按次 · 每千次',
         per1kPages: '按页 · 每千页',

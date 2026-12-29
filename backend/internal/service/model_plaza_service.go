@@ -42,9 +42,8 @@ type PlazaToolPricing struct {
 	Unit     DeepseekToolUnit
 	// Price 是分组配置的单价（每个计费单位）；官方价不乘倍率，实付由前端乘
 	// 生效倍率后展示。
-	Price                 *float64
-	OfficialPrice         float64
-	OfficialDiscountPrice *float64
+	Price         *float64
+	OfficialPrice float64
 }
 
 // PlazaGroup 模型广场中以分组为顶层的条目。
@@ -260,13 +259,12 @@ func (s *ModelPlazaService) attachDeepseekTools(pg *PlazaGroup, g *Group) {
 			continue
 		}
 		pg.Tools = append(pg.Tools, PlazaToolPricing{
-			Name:                  spec.Name,
-			Endpoint:              spec.Endpoint,
-			Method:                spec.Method,
-			Unit:                  spec.Unit,
-			Price:                 price,
-			OfficialPrice:         spec.OfficialPrice,
-			OfficialDiscountPrice: spec.OfficialDiscountPrice,
+			Name:          spec.Name,
+			Endpoint:      spec.Endpoint,
+			Method:        spec.Method,
+			Unit:          spec.Unit,
+			Price:         price,
+			OfficialPrice: spec.OfficialPrice,
 		})
 	}
 }

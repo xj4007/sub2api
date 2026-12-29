@@ -2260,6 +2260,34 @@ func isDeepseekOfficialHost(rawBaseURL string) bool {
 	return host == "api.deepseek.com"
 }
 
+// CNProviderBalanceUnavailable 报告国产 payg 账号是否已被标记为余额不可用：
+//   - 响应式 402/429 写入的 balance_low=true（账号同时会被临时停调）；
+//   - 余额探测快照 balance_available=false，且快照在 24 小时内（避免过期快照误拦）。
+//
+// 仅用于文件归属硬钉时的“账号不可用”提示；普通调度仍走既有的停调/余额机制。
+func (a *Account) CNProviderBalanceUnavailable() bool {
+	if a == nil || a.Extra == nil {
+		return false
+	}
+	provider := strings.TrimSpace(a.Platform)
+	if provider == "" {
+		return false
+	}
+	if low, ok := a.Extra[cnExtraKey(provider, cnBalanceExtraSuffixLow)].(bool); ok && low {
+		return true
+	}
+	available, ok := a.Extra[cnExtraKey(provider, cnBalanceExtraSuffixAvailable)].(bool)
+	if !ok || available {
+		return false
+	}
+	if raw, ok := a.Extra[cnExtraKey(provider, cnBalanceExtraSuffixUpdated)].(string); ok {
+		if ts, err := time.Parse(time.RFC3339, raw); err == nil && time.Since(ts) > 24*time.Hour {
+			return false
+		}
+	}
+	return true
+}
+
 // GrokMediaGenerationEligibility reports whether a Grok account may receive
 // new image/video generation requests. Explicit evidence of a forbidden or
 // free account blocks media, while an incomplete successful billing response

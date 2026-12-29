@@ -193,6 +193,18 @@ func (h *OpenAIGatewayHandler) DeepseekTools(c *gin.Context, endpoint string) {
 			return
 		}
 	}
+	// 文件查询/删除按 file_id 硬钉回上传账号，避免多账号池下路由到没有该文件的
+	// 上游。归属未知时（旧文件/直连上游上传）提示重新上传绑定。
+	toolName, toolFileID := splitDeepseekToolEndpoint(endpoint)
+	fileOwnerPin := fileOwnerPinState{}
+	if toolName == "files_get" || toolName == "files_delete" {
+		var fileOwnerRejected bool
+		fileOwnerPin, fileOwnerRejected = h.resolveFileOwnerPinIDs(c, apiKey, []string{toolFileID})
+		if fileOwnerRejected {
+			return
+		}
+	}
+
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, deepseekToolsInflightEstimate(endpoint))
 	if inflightErr != nil {
@@ -215,21 +227,41 @@ func (h *OpenAIGatewayHandler) DeepseekTools(c *gin.Context, endpoint string) {
 	var last *service.UpstreamFailoverError
 	for attempts := 0; attempts < 4; attempts++ {
 		// 能力位复用 ChatCompletions（工具端点与对话同账号池），platform 强制 Deepseek。
-		selection, _, selectErr := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			c.Request.Context(),
-			apiKey.GroupID,
-			"",
-			"",
-			"",
-			failed,
-			service.OpenAIUpstreamTransportHTTPSSE,
-			service.OpenAIEndpointCapabilityChatCompletions,
-			false,
-			false,
-			false,
-			service.PlatformDeepseek,
-		)
+		var selection *service.AccountSelectionResult
+		var selectErr error
+		if fileOwnerPin.Pinned {
+			if _, failedOwner := failed[fileOwnerPin.AccountID]; failedOwner {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.FileOwnerReuploadMessage)
+				return
+			}
+			selection, _, selectErr = h.gatewayService.SelectFileOwnerAccount(
+				c.Request.Context(),
+				apiKey.GroupID,
+				fileOwnerPin.AccountID,
+				fileOwnerPin.Platform,
+				"",
+			)
+		} else {
+			selection, _, selectErr = h.gatewayService.SelectAccountWithSchedulerForCapability(
+				c.Request.Context(),
+				apiKey.GroupID,
+				"",
+				"",
+				"",
+				failed,
+				service.OpenAIUpstreamTransportHTTPSSE,
+				service.OpenAIEndpointCapabilityChatCompletions,
+				false,
+				false,
+				false,
+				service.PlatformDeepseek,
+			)
+		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
+			if fileOwnerPin.Pinned {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.FileOwnerReuploadMessage)
+				return
+			}
 			if last != nil {
 				h.handleFailoverExhausted(c, last, false)
 			} else {
@@ -344,4 +376,12 @@ func (h *OpenAIGatewayHandler) recordDeepseekToolsUsage(
 			).Error("deepseek_tools.record_usage_failed", zap.Error(err))
 		}
 	})
+}
+
+// splitDeepseekToolEndpoint 拆出工具 endpoint 的基础名与可选的 file_id 后缀，
+// 例如 "files_get/file-abc" → ("files_get", "file-abc")。
+func splitDeepseekToolEndpoint(endpoint string) (string, string) {
+	endpoint = strings.Trim(strings.TrimSpace(endpoint), "/")
+	base, fileID, _ := strings.Cut(endpoint, "/")
+	return base, strings.Trim(fileID, "/")
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -11,10 +12,68 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// anthropicFileOwnerTTL 是 file_id → 上传账号归属的缓存有效期，固定 7 天，
-// 对齐 DeepSeek/DSH 默认文件有效期。已知简化：未从上传请求的 expires_after
-// 解析实际有效期，客户端显式要求更长/更短都会按 7 天处理。
-const anthropicFileOwnerTTL = 7 * 24 * time.Hour
+// defaultFileOwnerTTL 是 file_id → 上传账号归属的缓存有效期。上传时若带
+// expires_after[seconds]（官方 1h～30 天）则按其设置，否则默认 30 天（官方
+// 文件默认永久有效，取官方允许的最大有效期避免过早失效）。
+const defaultFileOwnerTTL = 30 * 24 * time.Hour
+
+// anthropicFileOwnerTTL 保留给旧调用方/测试，等价于默认有效期。
+const anthropicFileOwnerTTL = defaultFileOwnerTTL
+
+// 文件归属相关的用户可见错误文案（Chat/Responses/Files 使用）。
+const (
+	// FileOwnerReuploadMessage：file_id 绑定的上游账号已不可用（停用/无余额），
+	// 需要用户重新上传文件以重新绑定可用账号。
+	FileOwnerReuploadMessage = "The upstream account bound to this file is unavailable (disabled or out of balance). Please re-upload the file to rebind it to an available account. 该文件绑定的上游账号已不可用（停用或余额不足），请重新上传文件以绑定可用账号后再试。"
+	// FileOwnerNotBoundMessage：file_id 没有网关归属记录（旧文件/直连上游上传）。
+	FileOwnerNotBoundMessage = "This file is not bound to this gateway. Please re-upload the file to bind it to an upstream account. 该文件尚未绑定到本网关，请重新上传文件后再使用。"
+	// FileOwnerForeignMessage：file_id 属于其他用户。
+	FileOwnerForeignMessage = "file_id belongs to another user"
+	// FileOwnerConflictMessage：一次请求引用了分属不同账号的 file_id。
+	FileOwnerConflictMessage = "file_ids resolve to different accounts; re-upload the files"
+	// FileOwnerLookupUnavailableMessage：归属缓存读取失败（可重试）。
+	FileOwnerLookupUnavailableMessage = "file owner lookup is temporarily unavailable"
+)
+
+// FileReferenceProtocol 是 file_id 引用所在的入站协议。
+type FileReferenceProtocol string
+
+const (
+	FileRefAnthropic FileReferenceProtocol = "anthropic"
+	FileRefChat      FileReferenceProtocol = "chat"
+	FileRefResponses FileReferenceProtocol = "responses"
+)
+
+// fileOwnerPinContextKey 在请求上下文中携带“本次请求必须使用该文件上传账号”
+// 的硬钉标记；仅由文件归属解析成功的 handler 设置。
+type fileOwnerPinContextKey struct{}
+
+// FileOwnerPin 是文件归属硬钉的目标账号与平台。
+type FileOwnerPin struct {
+	AccountID int64
+	Platform  string
+}
+
+func WithFileOwnerPin(ctx context.Context, accountID int64, platform string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if accountID <= 0 || strings.TrimSpace(platform) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, fileOwnerPinContextKey{}, FileOwnerPin{AccountID: accountID, Platform: strings.TrimSpace(platform)})
+}
+
+func FileOwnerPinFromContext(ctx context.Context) (FileOwnerPin, bool) {
+	if ctx == nil {
+		return FileOwnerPin{}, false
+	}
+	pin, ok := ctx.Value(fileOwnerPinContextKey{}).(FileOwnerPin)
+	if !ok || pin.AccountID <= 0 || strings.TrimSpace(pin.Platform) == "" {
+		return FileOwnerPin{}, false
+	}
+	return pin, true
+}
 
 // AnthropicFileOwnerDecision 是 Anthropic Messages 请求中 file 源归属的判定结果。
 // 解析顺序保证拒绝优先：storeError > foreign > unknown > conflict > pinned > none。
@@ -90,18 +149,106 @@ func AnthropicFileIDs(body []byte) []string {
 	return ids
 }
 
-// recordAnthropicFileOwner 从 Anthropic Files 上传响应中提取 file_id 并记录
-// 归属（归属用户 + 上传账号）。只接受 type=="file" 且 id 非空的响应；解析或
-// 写入失败都只记日志，不影响已经成功的上传响应。
-func (s *OpenAIGatewayService) recordAnthropicFileOwner(ctx context.Context, userID int64, account *Account, groupID *int64, respBody []byte) {
-	if len(respBody) == 0 || gjson.GetBytes(respBody, "type").String() != "file" {
+// ChatFileIDs 扫描 Chat Completions 请求体，返回去重后的 file_id：
+// messages[].content[] 中 {"type":"file","file_id":"..."}（兼容 file.file_id）。
+func ChatFileIDs(body []byte) []string {
+	return fileIDsFromChatBody(body)
+}
+
+// ResponsesFileIDs 扫描 Responses 请求体，返回去重后的 file_id：
+// input[].content[] 与 function_call_output/custom_tool_call_output 的 output[]
+// 中 {"type":"input_image"|"input_file","file_id":"..."}。
+func ResponsesFileIDs(body []byte) []string {
+	return fileIDsFromResponsesBody(body)
+}
+
+// FileIDsForProtocol 按入站协议扫描请求体中的 file_id（Anthropic / Chat /
+// Responses），供文件归属硬钉使用。
+func FileIDsForProtocol(body []byte, protocol FileReferenceProtocol) []string {
+	switch protocol {
+	case FileRefChat:
+		return ChatFileIDs(body)
+	case FileRefResponses:
+		return ResponsesFileIDs(body)
+	case FileRefAnthropic:
+		return AnthropicFileIDs(body)
+	default:
+		return nil
+	}
+}
+
+func appendUniqueFileID(ids *[]string, seen map[string]struct{}, raw string) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return
+	}
+	if _, ok := seen[id]; ok {
+		return
+	}
+	seen[id] = struct{}{}
+	*ids = append(*ids, id)
+}
+
+func fileIDsFromChatBody(body []byte) []string {
+	messages := gjson.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return nil
+	}
+	var ids []string
+	seen := make(map[string]struct{})
+	messages.ForEach(func(_, message gjson.Result) bool {
+		message.Get("content").ForEach(func(_, block gjson.Result) bool {
+			if block.Get("type").String() != "file" {
+				return true
+			}
+			appendUniqueFileID(&ids, seen, block.Get("file_id").String())
+			appendUniqueFileID(&ids, seen, block.Get("file.file_id").String())
+			return true
+		})
+		return true
+	})
+	return ids
+}
+
+func fileIDsFromResponsesBody(body []byte) []string {
+	input := gjson.GetBytes(body, "input")
+	if !input.IsArray() {
+		return nil
+	}
+	var ids []string
+	seen := make(map[string]struct{})
+	appendBlock := func(block gjson.Result) {
+		switch block.Get("type").String() {
+		case "input_image", "input_file":
+			appendUniqueFileID(&ids, seen, block.Get("file_id").String())
+		}
+	}
+	input.ForEach(func(_, item gjson.Result) bool {
+		item.Get("content").ForEach(func(_, block gjson.Result) bool {
+			appendBlock(block)
+			return true
+		})
+		item.Get("output").ForEach(func(_, block gjson.Result) bool {
+			appendBlock(block)
+			return true
+		})
+		return true
+	})
+	return ids
+}
+
+// recordFileOwner 从 /v1/files 上传响应中提取 file_id 并记录归属（归属用户 +
+// 上传账号）。OpenAI 形状（{"id":...}）与 Anthropic 形状（{"id":...,"type":"file"}）
+// 都接受；解析或写入失败只记日志，不影响已经成功的上传响应。
+func (s *OpenAIGatewayService) recordFileOwner(ctx context.Context, userID int64, account *Account, groupID *int64, respBody []byte, ttl time.Duration) {
+	if len(respBody) == 0 {
 		return
 	}
 	fileID := strings.TrimSpace(gjson.GetBytes(respBody, "id").String())
 	if fileID == "" {
 		return
 	}
-	if err := s.BindAnthropicFileOwner(ctx, userID, account, fileID); err != nil {
+	if err := s.BindFileOwner(ctx, userID, account, fileID, ttl); err != nil {
 		accountID := int64(0)
 		if account != nil {
 			accountID = account.ID
@@ -115,26 +262,45 @@ func (s *OpenAIGatewayService) recordAnthropicFileOwner(ctx context.Context, use
 	}
 }
 
-// BindAnthropicFileOwner 记录 Anthropic 形状 file_id 由用户 ownerUserID 在
-// account 上传。ownerUserID<=0 表示无法确定归属用户：直接返回 nil 且不写缓存，
-// 之后请求带该 file_id 时无法证明归属，会被判定为 unknown 并要求重新上传
-// （fail-closed），绝不会被硬钉到某个账号。上传响应已写回客户端前调用；
-// 调用方失败只记日志，不影响上传结果。
-func (s *OpenAIGatewayService) BindAnthropicFileOwner(ctx context.Context, ownerUserID int64, account *Account, fileID string) error {
+// BindFileOwner 记录 file_id 由用户 ownerUserID 在 account 上传。ownerUserID<=0
+// 表示无法确定归属用户：直接返回 nil 且不写缓存，之后请求带该 file_id 时无法
+// 证明归属，会被判定为 unknown 并要求重新上传（fail-closed）。上传响应写回
+// 客户端前调用；调用方失败只记日志，不影响上传结果。
+func (s *OpenAIGatewayService) BindFileOwner(ctx context.Context, ownerUserID int64, account *Account, fileID string, ttl time.Duration) error {
 	if s == nil || s.cache == nil {
-		return fmt.Errorf("anthropic file owner cache is unavailable")
+		return fmt.Errorf("file owner cache is unavailable")
 	}
 	if ownerUserID <= 0 {
 		return nil
 	}
 	if account == nil || account.ID <= 0 {
-		return fmt.Errorf("anthropic file owner account is invalid")
+		return fmt.Errorf("file owner account is invalid")
 	}
 	fileID = strings.TrimSpace(fileID)
 	if fileID == "" {
-		return fmt.Errorf("anthropic file id is empty")
+		return fmt.Errorf("file id is empty")
 	}
-	return s.cache.SetAnthropicFileOwner(ctx, fileID, ownerUserID, account.ID, account.Platform, anthropicFileOwnerTTL)
+	if ttl <= 0 {
+		ttl = defaultFileOwnerTTL
+	}
+	return s.cache.SetAnthropicFileOwner(ctx, fileID, ownerUserID, account.ID, account.Platform, ttl)
+}
+
+// BindAnthropicFileOwner 兼容旧调用方：使用默认有效期记录归属。
+func (s *OpenAIGatewayService) BindAnthropicFileOwner(ctx context.Context, ownerUserID int64, account *Account, fileID string) error {
+	return s.BindFileOwner(ctx, ownerUserID, account, fileID, defaultFileOwnerTTL)
+}
+
+// DeleteFileOwner 在文件删除成功后清理归属记录，避免旧 file_id 被硬钉到已删除
+// 文件对应的账号。
+func (s *OpenAIGatewayService) DeleteFileOwner(ctx context.Context, fileID string) {
+	fileID = strings.TrimSpace(fileID)
+	if s == nil || s.cache == nil || fileID == "" {
+		return
+	}
+	if err := s.cache.DeleteAnthropicFileOwner(ctx, fileID); err != nil {
+		slog.Warn("file_owner_delete_failed", "file_id", fileID, "error", err)
+	}
 }
 
 // ResolveAnthropicFileOwner 解析请求体里的 file 源并查缓存归属，返回明确判定：
@@ -155,7 +321,13 @@ func (s *OpenAIGatewayService) BindAnthropicFileOwner(ctx context.Context, owner
 // file 与未知 file 混合时会把未授权文件一起转发。缓存读取错误按未知处理，
 // 不阻断为"无归属"。
 func (s *OpenAIGatewayService) ResolveAnthropicFileOwner(ctx context.Context, requesterUserID int64, body []byte) (ownerAccountID int64, platform string, decision AnthropicFileOwnerDecision, err error) {
-	fileIDs := AnthropicFileIDs(body)
+	return s.ResolveFileOwner(ctx, requesterUserID, AnthropicFileIDs(body))
+}
+
+// ResolveFileOwner 按已解析出的 file_id 列表查缓存归属并给出判定。判定语义与
+// ResolveAnthropicFileOwner 一致，供 Anthropic Messages / Chat Completions /
+// Responses / Files GET/DELETE 共用。
+func (s *OpenAIGatewayService) ResolveFileOwner(ctx context.Context, requesterUserID int64, fileIDs []string) (ownerAccountID int64, platform string, decision AnthropicFileOwnerDecision, err error) {
 	if len(fileIDs) == 0 {
 		return 0, "", AnthropicFileOwnerNone, nil
 	}
@@ -216,7 +388,7 @@ func (s *OpenAIGatewayService) ResolveAnthropicFileOwner(ctx context.Context, re
 // SelectAnthropicFileOwnerAccount 只准入 file_id 的上传账号：复用 Grok video
 // 的同款硬钉路径（PreserveStickyBinding + DisableStickyEscape），失败即
 // ErrNoAvailableAccounts，绝不回退到组内其它上游（换号只会继续 400）。
-func (s *OpenAIGatewayService) SelectAnthropicFileOwnerAccount(
+func (s *OpenAIGatewayService) SelectFileOwnerAccount(
 	ctx context.Context, groupID *int64, ownerID int64, platform, requestedModel string,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	decision := OpenAIAccountScheduleDecision{Layer: openAIAccountScheduleLayerSessionSticky}
@@ -226,6 +398,58 @@ func (s *OpenAIGatewayService) SelectAnthropicFileOwnerAccount(
 	}
 	// sessionHash 仅用于满足 selectBySessionHash 的非空校验；StickyAccountID 已
 	// 给出且 PreserveStickyBinding=true，该键既不会被读取也不会被改写。
-	sessionHash := "anthropic-file-owner:" + NormalizeOpenAICompatiblePlatform(platform) + ":" + strconv.FormatInt(ownerID, 10)
+	sessionHash := "file-owner:" + NormalizeOpenAICompatiblePlatform(platform) + ":" + strconv.FormatInt(ownerID, 10)
 	return s.SelectMediaVideoRequestAccount(ctx, groupID, sessionHash, ownerID, requestedModel, platform)
+}
+
+// SelectAnthropicFileOwnerAccount 兼容旧调用方。
+func (s *OpenAIGatewayService) SelectAnthropicFileOwnerAccount(
+	ctx context.Context, groupID *int64, ownerID int64, platform, requestedModel string,
+) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	return s.SelectFileOwnerAccount(ctx, groupID, ownerID, platform, requestedModel)
+}
+
+// FileOwnerAccountUnavailable 判断文件绑定的上游账号是否已不可用：
+//   - 账号不存在、非 active 或不可调度；
+//   - 账号响应过 402/429（extra 的 balance_low 标记）；
+//   - 余额探测快照明确显示不可用（balance_available=false，且快照在 24h 内）。
+//
+// 只用于文件归属硬钉的失败提示，不改变普通调度语义。
+func (s *OpenAIGatewayService) FileOwnerAccountUnavailable(ctx context.Context, accountID int64) bool {
+	if s == nil || s.accountRepo == nil || accountID <= 0 {
+		return true
+	}
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil || account == nil {
+		return true
+	}
+	if account.Status != StatusActive || !account.Schedulable {
+		return true
+	}
+	return account.CNProviderBalanceUnavailable()
+}
+
+// DeepseekFileOwnerTTL 解析 multipart 上传里的 expires_after[seconds]；缺失或
+// 非法时返回默认有效期。用于文件归属缓存与官方文件有效期对齐。
+func DeepseekFileOwnerTTL(contentType string, body []byte) time.Duration {
+	marker := []byte(`name="expires_after[seconds]"`)
+	idx := bytes.Index(body, marker)
+	if idx < 0 {
+		return defaultFileOwnerTTL
+	}
+	rest := body[idx:]
+	sep := bytes.Index(rest, []byte("\r\n\r\n"))
+	if sep < 0 {
+		return defaultFileOwnerTTL
+	}
+	value := rest[sep+4:]
+	end := bytes.Index(value, []byte("\r\n"))
+	if end < 0 {
+		return defaultFileOwnerTTL
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(string(value[:end])))
+	if err != nil || seconds < 3600 || seconds > 2592000 {
+		return defaultFileOwnerTTL
+	}
+	return time.Duration(seconds) * time.Second
 }

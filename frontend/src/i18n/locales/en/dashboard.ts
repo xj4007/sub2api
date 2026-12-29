@@ -721,8 +721,7 @@ export default {
       subtitle: 'Billed per official rates; your price = unit price × rate',
       endpoint: 'Endpoint',
       unit: 'Billing',
-      note: 'ASR/TTS use the official list price; the limited-time 50% off price is shown for reference only. Document parsing is billed per uploaded page; user_data (images, plain text, spreadsheets, ebooks) is free.',
-      promoPrice: 'now {price}',
+      note: 'ASR/TTS use the official list price. Document parsing is billed per uploaded page; user_data (images, plain text, spreadsheets, ebooks) is free.',
       units: {
         per1kCalls: 'Per call · 1k calls',
         per1kPages: 'Per page · 1k pages',

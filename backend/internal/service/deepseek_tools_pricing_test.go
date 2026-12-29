@@ -81,8 +81,6 @@ func TestAttachDeepseekTools(t *testing.T) {
 	require.Equal(t, DeepseekToolSearch, plaza.Tools[0].Name)
 	require.Equal(t, DeepseekToolASR, plaza.Tools[3].Name)
 	require.Equal(t, 0.78, plaza.Tools[3].OfficialPrice)
-	require.NotNil(t, plaza.Tools[3].OfficialDiscountPrice)
-	require.Equal(t, 0.39, *plaza.Tools[3].OfficialDiscountPrice)
 
 	// 非 DeepSeek 平台或未配置定价的分组不显示工具接口。
 	other := &PlazaGroup{Platform: PlatformOpenAI}

@@ -423,6 +423,18 @@ func (c *gatewayCache) GetAnthropicFileOwner(ctx context.Context, fileID string)
 	return ownerUserID, accountID, platform, true, nil
 }
 
+// DeleteAnthropicFileOwner 删除 file_id 的归属记录（文件删除后调用）。
+func (c *gatewayCache) DeleteAnthropicFileOwner(ctx context.Context, fileID string) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("gateway cache unavailable")
+	}
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" {
+		return nil
+	}
+	return c.rdb.Del(ctx, anthropicFileOwnerPrefix+fileID).Err()
+}
+
 const reasoningContentPrefix = "reasoning_content:"
 
 // reasoningContentDefaultTTL 是 reasoning 缓存的默认过期时间。Codex 会话可能

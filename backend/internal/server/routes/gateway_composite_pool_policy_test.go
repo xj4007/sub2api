@@ -683,3 +683,6 @@ func TestCompositeCrossFamilyPool_BareResponsesCompactionTriggerNarrowsToOpenAIF
 			"compaction_trigger on bare /v1/responses must never route to generic Anthropic handler; resp=%s", w.Body.String())
 	}
 }
+
+// DeleteAnthropicFileOwner 是 GatewayCache 的测试空实现。
+func (c stickyMemoryGatewayCache) DeleteAnthropicFileOwner(context.Context, string) error { return nil }
