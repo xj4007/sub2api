@@ -363,9 +363,9 @@ func (c *gatewayCache) GetGeminiResponsesState(ctx context.Context, responseID s
 // 归属用户与账号一起保存，供 /v1/messages 判定请求者是否为文件归属者。
 const anthropicFileOwnerPrefix = "deepseek_file_owner:"
 
-// anthropicFileOwnerDefaultTTL 是调用方未给 TTL 时的兜底，与 service 层固定的
-// 7 天文件归属有效期保持一致。
-const anthropicFileOwnerDefaultTTL = 7 * 24 * time.Hour
+// anthropicFileOwnerDefaultTTL 是调用方传负 TTL 时的兜底：0 表示不设过期
+// （官方文件不传 expires_after 时永久有效）。
+const anthropicFileOwnerDefaultTTL = 0
 
 // SetAnthropicFileOwner 记录 file_id 的归属，值为 "ownerUserID|accountID|platform"。
 // ownerUserID<=0（无法确定归属用户）、fileID/platform 为空或 accountID<=0 时
@@ -379,7 +379,7 @@ func (c *gatewayCache) SetAnthropicFileOwner(ctx context.Context, fileID string,
 	if fileID == "" || platform == "" || ownerUserID <= 0 || accountID <= 0 {
 		return nil
 	}
-	if ttl <= 0 {
+	if ttl < 0 {
 		ttl = anthropicFileOwnerDefaultTTL
 	}
 	value := strconv.FormatInt(ownerUserID, 10) + "|" + strconv.FormatInt(accountID, 10) + "|" + platform

@@ -132,8 +132,8 @@ func TestBindAndResolveAnthropicFileOwner(t *testing.T) {
 	svc := &OpenAIGatewayService{cache: cache}
 
 	require.NoError(t, svc.BindAnthropicFileOwner(ctx, 1, &Account{ID: 901, Platform: PlatformDeepseek}, "file_a"))
-	require.Equal(t, defaultFileOwnerTTL, cache.ttls["file_a"], "默认归属有效期与官方文件上限对齐（30 天）")
-	require.Equal(t, 30*24*time.Hour, defaultFileOwnerTTL)
+	require.Zero(t, cache.ttls["file_a"], "无 expires_after 时归属永久有效（Redis 不设过期）")
+	require.Zero(t, defaultFileOwnerTTL)
 	require.Equal(t, fakeAnthropicFileOwnerEntry{ownerUserID: 1, accountID: 901, platform: PlatformDeepseek}, cache.owners["file_a"])
 
 	// 绑定失败属于可观测错误，调用方只记日志。
@@ -371,8 +371,8 @@ func TestSelectAnthropicFileOwnerAccountPinsOwner(t *testing.T) {
 	}
 }
 
-func TestFileOwnerDefaultTTLIsThirtyDays(t *testing.T) {
-	require.Equal(t, 30*24*time.Hour, defaultFileOwnerTTL)
+func TestFileOwnerDefaultTTLIsPermanent(t *testing.T) {
+	require.Zero(t, defaultFileOwnerTTL)
 }
 
 func (c *fakeAnthropicFileOwnerCache) DeleteAnthropicFileOwner(_ context.Context, _ string) error {

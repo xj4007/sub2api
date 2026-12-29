@@ -151,7 +151,7 @@ func (s *OpenAIGatewayService) ForwardDeepseekToolsRequest(ctx context.Context, 
 	// Anthropic 形状的上传都记录（按 expires_after[seconds] 或默认 30 天）。
 	// 失败只记日志，不影响上传响应。
 	if endpoint == "files_create" && success {
-		s.recordFileOwner(ctx, userID, account, groupID, data, DeepseekFileOwnerTTL(contentType, body))
+		s.recordFileOwner(ctx, userID, account, groupID, data, DeepseekFileOwnerTTLForResponse(data, contentType, body))
 	}
 	// 文件删除成功后清理归属，避免旧 file_id 继续硬钉到已删除文件。
 	if endpoint == "files_delete" && success {

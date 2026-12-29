@@ -314,6 +314,6 @@ func TestForwardDeepseekToolsRequest_FilesWithoutBetaStaysOpenAIBindsOwner(t *te
 	require.Equal(t, "/v1/files", gotPath, "requests without the Files beta header keep the OpenAI compatible path")
 	// OpenAI 形状上传同样记录归属：Chat/Responses 引用 file_id 时也需要硬钉回上传账号。
 	require.Equal(t, 1, cache.setCall)
-	require.Equal(t, defaultFileOwnerTTL, cache.ttls["file-api-2"])
+	require.Zero(t, cache.ttls["file-api-2"], "无 expires_after 的上传按官方永久有效绑定")
 	require.Equal(t, fakeAnthropicFileOwnerEntry{ownerUserID: 7, accountID: newDeepseekToolsTestAccount(server.URL).ID, platform: PlatformDeepseek}, cache.owners["file-api-2"])
 }

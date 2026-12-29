@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"fmt"
 	"mime/multipart"
 	"testing"
 	"time"
@@ -55,11 +56,23 @@ func TestDeepseekFileOwnerTTL(t *testing.T) {
 	}
 
 	contentType, body := build("7200")
-	require.Equal(t, 2*time.Hour, DeepseekFileOwnerTTL(contentType, body))
+	// expires_after 秒数 + 10 分钟宽限。
+	require.Equal(t, 2*time.Hour+deepseekFileOwnerExpiryGrace, DeepseekFileOwnerTTL(contentType, body))
 
+	// 缺失/非法表示无过期（官方“不传则永久有效”）。
 	contentType, body = build("not-a-number")
-	require.Equal(t, defaultFileOwnerTTL, DeepseekFileOwnerTTL(contentType, body))
+	require.Zero(t, DeepseekFileOwnerTTL(contentType, body))
 
 	contentType, body = build("")
-	require.Equal(t, defaultFileOwnerTTL, DeepseekFileOwnerTTL(contentType, body))
+	require.Zero(t, DeepseekFileOwnerTTL(contentType, body))
+
+	// 响应带 expires_at 时按剩余有效期 + 宽限。
+	expiresAt := time.Now().Add(3 * time.Hour).Unix()
+	resp := []byte(fmt.Sprintf(`{"id":"file-api-x","expires_at":%d}`, expiresAt))
+	ttl := DeepseekFileOwnerTTLForResponse(resp, "", nil)
+	require.Greater(t, ttl, 3*time.Hour)
+	require.LessOrEqual(t, ttl, 3*time.Hour+deepseekFileOwnerExpiryGrace)
+
+	// 响应无 expires_at 且请求无 expires_after：永久。
+	require.Zero(t, DeepseekFileOwnerTTLForResponse([]byte(`{"id":"file-api-x"}`), "application/json", nil))
 }

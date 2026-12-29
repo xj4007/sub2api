@@ -12,10 +12,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// defaultFileOwnerTTL 是 file_id → 上传账号归属的缓存有效期。上传时若带
-// expires_after[seconds]（官方 1h～30 天）则按其设置，否则默认 30 天（官方
-// 文件默认永久有效，取官方允许的最大有效期避免过早失效）。
-const defaultFileOwnerTTL = 30 * 24 * time.Hour
+// defaultFileOwnerTTL 是 file_id → 上传账号归属的缓存有效期。官方文件不传
+// expires_after 时永久有效，因此默认不设过期（0 = Redis 不过期）；上传带
+// expires_after[seconds] 时按实际过期时间设置（另加少量宽限）。
+const defaultFileOwnerTTL = time.Duration(0)
 
 // anthropicFileOwnerTTL 保留给旧调用方/测试，等价于默认有效期。
 const anthropicFileOwnerTTL = defaultFileOwnerTTL
@@ -280,7 +280,7 @@ func (s *OpenAIGatewayService) BindFileOwner(ctx context.Context, ownerUserID in
 	if fileID == "" {
 		return fmt.Errorf("file id is empty")
 	}
-	if ttl <= 0 {
+	if ttl < 0 {
 		ttl = defaultFileOwnerTTL
 	}
 	return s.cache.SetAnthropicFileOwner(ctx, fileID, ownerUserID, account.ID, account.Platform, ttl)
@@ -429,27 +429,47 @@ func (s *OpenAIGatewayService) FileOwnerAccountUnavailable(ctx context.Context, 
 	return account.CNProviderBalanceUnavailable()
 }
 
+// deepseekFileOwnerExpiryGrace 是文件归属缓存相对上游 expires_at 的宽限，避免
+// 临界秒客户端仍持有合法 file_id 时网关提前判未绑定。
+const deepseekFileOwnerExpiryGrace = 10 * time.Minute
+
+// DeepseekFileOwnerTTLForResponse 计算 file_id 归属缓存的有效期：
+//   - 上传响应带 expires_at（OpenAI 形状）时，取到 expires_at 的剩余时间 +
+//     宽限；
+//   - 否则解析 multipart 请求的 expires_after[seconds] 并按该秒数 + 宽限；
+//   - 都没有时返回 0（官方文件永久有效，归属键也不设过期）。
+func DeepseekFileOwnerTTLForResponse(respBody []byte, contentType string, reqBody []byte) time.Duration {
+	if expiresAt := gjson.GetBytes(respBody, "expires_at").Int(); expiresAt > 0 {
+		ttl := time.Until(time.Unix(expiresAt, 0)) + deepseekFileOwnerExpiryGrace
+		if ttl > 0 {
+			return ttl
+		}
+		return 0
+	}
+	return DeepseekFileOwnerTTL(contentType, reqBody)
+}
+
 // DeepseekFileOwnerTTL 解析 multipart 上传里的 expires_after[seconds]；缺失或
-// 非法时返回默认有效期。用于文件归属缓存与官方文件有效期对齐。
+// 非法时返回 0（永久，Redis 不设过期），与官方“不传则永久有效”对齐。
 func DeepseekFileOwnerTTL(contentType string, body []byte) time.Duration {
 	marker := []byte(`name="expires_after[seconds]"`)
 	idx := bytes.Index(body, marker)
 	if idx < 0 {
-		return defaultFileOwnerTTL
+		return 0
 	}
 	rest := body[idx:]
 	sep := bytes.Index(rest, []byte("\r\n\r\n"))
 	if sep < 0 {
-		return defaultFileOwnerTTL
+		return 0
 	}
 	value := rest[sep+4:]
 	end := bytes.Index(value, []byte("\r\n"))
 	if end < 0 {
-		return defaultFileOwnerTTL
+		return 0
 	}
 	seconds, err := strconv.Atoi(strings.TrimSpace(string(value[:end])))
 	if err != nil || seconds < 3600 || seconds > 2592000 {
-		return defaultFileOwnerTTL
+		return 0
 	}
-	return time.Duration(seconds) * time.Second
+	return time.Duration(seconds)*time.Second + deepseekFileOwnerExpiryGrace
 }

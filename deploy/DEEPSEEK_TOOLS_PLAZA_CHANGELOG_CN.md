@@ -76,3 +76,23 @@ Office 按 1 页保守计费。
     删除后再 GET 返回 400“未绑定，请重新上传”；
   - 未绑定 file_id 的 Chat 请求返回 400 同款提示；
   - 1 页 PDF 解析记账 `0.0015 × 0.75 = 0.001125`。
+
+## 文件归属永久绑定（第三轮，2026-12-29）
+
+- 官方 Files API：不传 `expires_after` 时文件**永久有效**；传了则按 1 小时～30 天过期
+  （响应带 `expires_at`）。同一账号下的所有 API Key 共享文件，**账号之间不互通**。
+- 本次把归属缓存对齐官方语义：
+  - 上传未带 `expires_after` 且响应无 `expires_at` → Redis 归属键**不设过期**（永久）；
+  - 带 `expires_after[seconds]` 或响应有 `expires_at` → 归属键按实际过期时间 + 10 分钟
+    宽限设置 TTL；
+  - 仍以 `DELETE /v1/files/:id` 删除成功后清理归属。
+- 因此「用户上传到某个有余额且未停用的 DS 账号」的文件，只要未被删除，网关能一直找回
+  归属并硬钉回该账号；账号停用/余额不足时返回“请重新上传绑定”的提示。
+- 官方配额（单账号）：最多 10,000 个文件、25 GiB；可在 DeepSeek 控制台或
+  `GET /v1/files` 查看与清理。网关不会自动删除文件。
+- WAF 验证（sub2api.xhm.sarl，App-15 SafeLine）：
+  - API 端点（plaza / tools/* / files / chat / messages / models / responses）正常返回
+    200/400/401，无 `sl-waiting-state` 挑战；
+  - 攻击路径 `/.git/config` 仍被 403 拦截（SafeLine 检测日志正常）；
+  - 30 次 plaza + 20 次 /v1/models 连发无 465/挑战；
+  - 源站 8080 与域名 443 行为一致。

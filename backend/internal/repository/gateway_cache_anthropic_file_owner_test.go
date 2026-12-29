@@ -41,6 +41,11 @@ func TestGatewayCacheAnthropicFileOwner(t *testing.T) {
 	require.Equal(t, "7|63|deepseek", ownerValue)
 	require.Equal(t, 7*24*time.Hour, mr.TTL(anthropicFileOwnerPrefix+"file_abc"))
 
+	// TTL 为 0 表示不过期（官方文件默认永久有效）。
+	require.NoError(t, cache.SetAnthropicFileOwner(ctx, "file_forever", 7, 63, "deepseek", 0))
+	require.True(t, mr.Exists(anthropicFileOwnerPrefix+"file_forever"))
+	require.Equal(t, time.Duration(0), mr.TTL(anthropicFileOwnerPrefix+"file_forever"))
+
 	// 空 fileID / 空 platform / 非正账号 / 非正归属用户是 no-op，不写 key。
 	require.NoError(t, cache.SetAnthropicFileOwner(ctx, "", 7, 63, "deepseek", time.Minute))
 	require.NoError(t, cache.SetAnthropicFileOwner(ctx, "file_noplatform", 7, 63, "", time.Minute))
