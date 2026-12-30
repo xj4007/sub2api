@@ -397,3 +397,13 @@ go test ./internal/service -run 'Test.*Text.*Guard|Test.*OpenAIText|TestRecordUs
   - 镜像回滚基础 Digest：`sha256:63a79cfcd639a0637321d101f00c317ad74b828c5e0e23a560ae68a73f3335a0`（更新前五台和本地实例的共同基线）；按各节点备份的 compose override 恢复并重建 `sub2api`。
   - 本次未修改任何账号数据库字段；Redis 智能状态可通过 `epoch` 或删除 `smart_ttft_guard:v1:*` 清理。
 - 2026-12-30 晚补充：应要求暂停旧 v4 首字守卫主开关，`openai_text_guard:config` 已改为 `enabled:false`（其余参数原样保留，便于恢复）；智能 `smart_ttft_guard:config` 不变。线上检查到的旧 v4 模型限流记录均为已过期记录，没有需要手工清理的生效冷却。代码和旧守卫文档暂时保留，待观察稳定后再决定是否还原代码与删除文档。
+
+---
+
+## 11. 2026-12-30 后续：失败健康证据与非流式接入
+
+- 新增 `ObserveSmartTTFTFailure`：524、5xx、408、首输出超时、`context.DeadlineExceeded` 会写入智能守卫失败样本；有显式会话时为该会话写入 5 分钟避让，渠道级仍要求多人证据和容量下限；不写账号数据库，不全局停账号。
+- 失败样本按请求输入长度档记录，长上下文档的 524 不会直接暂停短输入档；同一账号上的其他新会话不受单个失败会话影响。
+- Chat/Responses/Messages 的非流式文本请求也接入智能守卫上下文，用于失败证据和后续选择；成功首字样本仍只来自流式文本。
+- DeepSeek/GLM/Kimi/MiniMax/Grok 等非 OpenAI 兼容族的首输出超时由 `gateway.openai_compatible_first_output_timeout_seconds` 控制（本线上为 90 秒）；超时只取消当前请求的当前账号并换号，不再调用旧 `HandleStreamTimeout` 全局罚账号。
+- 详细代码文件、合并冲突点和发布记录见 `deploy/OPENAI_CLIENT_ERROR_POLICY_CN.md` §10。

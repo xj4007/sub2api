@@ -320,3 +320,84 @@ grep -R "writeError(c, .*upstreamMsg\|writeGateway.*Error(c, .*upstreamMsg\|hand
   - 镜像：按各节点备份的 `docker-compose.image-dev-main.yml.backup-*` 恢复并重建 `sub2api`；上一基线 Digest 为 `sha256:dffbbfe83112e0469d432741cb1b0894d1e4cf2890eb563b8687d9b6eee8707d`。
   - 错误策略没有独立 Redis 开关；回滚代码/镜像即可恢复旧错误输出。智能守卫与旧 v4 配置无需改动。
 - 后续观察：错误文案是否泄露上游账号/URL/迁移信息、是否出现 413/400 语义回归、`response.incomplete` 是否仍被客户端正常识别、以及 `smart_ttft` 与错误换号是否互相影响。
+
+---
+
+## 10. DeepSeek 兼容族首输出超时与 524/超时失败健康证据（2026-12-30 后续）
+
+对应代码提交：`0db8dfaa7`（`feat(openai): fail over compatible first output timeouts and record failures`）。
+
+### 10.1 背景
+
+`12-30 19:44:28` 用户 `chyhongye002@qq.com` 的 `#21` DeepSeek 请求在约 120 秒后由 Cloudflare 返回 `524`，客户端同时断开（Ops 记录 `499`）。客户端显示的“输出 token 上限”提示是误导性本地渲染，实际不是 `response.incomplete / max_output_tokens`。由于客户端已经离开，网关没有机会继续换号；并且旧的首输出超时配置只覆盖 OpenAI 官方平台、仅开启流式路径且默认关闭，无法保护 DeepSeek 非流式请求。
+
+### 10.2 实现规则
+
+1. **新配置**：`gateway.openai_compatible_first_output_timeout_seconds`，默认 `0`（关闭），取值范围 `0` 或 `30–600` 秒。
+2. **生效范围**：非 OpenAI 的 OpenAI 兼容族（DeepSeek、GLM/Zhipu、Kimi、MiniMax、Grok、OpenCode Go、Command Code、Cline、Ollama Cloud）；官方 OpenAI 继续使用已有的 `openai_first_output_timeout_seconds`，本次不改其既有逻辑。
+3. **单次尝试超时**：
+   - 非流式请求：等待上游响应头超过阈值就取消本次账号尝试并换号；
+   - 流式请求：等待首个上游响应（兼容族原始 CC 路径）/首个语义输出（Responses、OpenAI 主路径及已接入 staging 的路径）超过阈值就取消并换号；
+   - 超时不会向客户端写出内容，返回 `first_output_timeout` failover 错误；换号仍受既有账号切换和首输出切换预算约束。
+4. **不全局惩罚账号**：兼容族首输出超时不调用旧的 `HandleStreamTimeout` 全局账号 timeout 惩罚；只有 OpenAI 官方账号保留旧行为。DeepSeek 524/首输出超时不会写账号数据库，也不会直接暂停整个账号。
+5. **失败健康证据**：
+   - 5xx（含 524/502/503/504/520–524）、408、首输出超时（504）、`context.DeadlineExceeded` 会写入智能守卫失败样本；
+   - 有显式会话时，该会话在 5 分钟内避让失败路由；其他会话（包括同账号上的新小上下文会话）不继承这个会话避让；
+   - 只有内容 fallback 的弱会话只保留短会话证据，不产生跨会话偏好；完全没有会话键时只进入渠道窗口；
+   - 渠道暂停仍沿用多人证据门槛（至少 3 条慢、2 位不同用户、慢占比 ≥20%，且非全部高推理，并有候选容量下限）；
+   - 失败样本按本次请求的输入长度档（body 估算桶）记录，长上下文档的失败不会直接暂停短输入档；
+   - 因失败记录只写 Redis 智能状态和内部日志，不写 `accounts.extra.model_rate_limits`，不改变账号数据库状态。
+6. **非流式文本也接入智能守卫上下文**：Chat Completions、Responses、Messages 文本入口即使 `stream=false` 也会生成智能守卫上下文用于失败证据和后续选择；成功首字样本仍只来自流式文本请求。
+
+### 10.3 代码与合并冲突点
+
+- `backend/internal/config/config.go`：新增 `OpenAICompatibleFirstOutputTimeoutSeconds` 字段、`gateway.openai_compatible_first_output_timeout_seconds` 默认值和校验。合并上游时保留字段/默认/校验，值由 `data/config.yaml` 控制。
+- `backend/internal/service/openai_first_output_timeout.go`：新增 `openAICompatibleFirstOutputApplies`、`openAICompatibleFirstOutputTimeout`、`openAIFirstOutputTimeoutForAttempt`；`newOpenAIFirstOutputTimeoutError` 的 `HandleStreamTimeout` 仅在 `PlatformOpenAI` 调用。**不要把兼容族 timeout 重新接入账号级流超时惩罚。**
+- `backend/internal/service/openai_gateway_forward.go`：主 HTTP Responses 路径使用 `openAIFirstOutputTimeoutForAttempt`；非流式兼容账号以响应头 guard 提前换号。
+- `backend/internal/service/openai_gateway_response_handling.go`：兼容族流式首输出超时与 staging 判定扩展；合并上游流式状态机时保留 `stageFirstOutput` 对兼容族的条件，不要把兼容族强制走官方 OpenAI 的 staging。
+- `backend/internal/service/openai_gateway_cc_pipeline.go`：`sendCCUpstreamRequest` 在非 OpenAI 兼容族、非流式/原始 CC 路径加 header guard；响应头到达后停止计时并保留 body 读取，不能把整个 body 读取也限制在首响应 timeout 内。
+- `backend/internal/service/smart_ttft_guard.go`：`ObserveSmartTTFTFailure`、`smartTTFTFailureStatus`；失败样本只记录 5xx/408/timeout，不记录 400/413/429/客户端取消。失败证据使用请求的 `t.bucket` 与可选 session，不能改成全局账号黑名单。
+- `backend/internal/service/smart_ttft_state.go`：`smartSample.Failure`、失败样本立即写入会话 5 分钟避让；渠道窗口/多人门槛保持原规则。合并时不要把 `Failure` 样本直接改成 `PauseUntil`。
+- `backend/internal/handler/openai_chat_completions.go`、`backend/internal/handler/openai_gateway_handler.go`：三个文本 handler 的 `WithSmartTTFT` 允许非流式；各个转发 `if err != nil` 入口先调用 `ObserveSmartTTFTFailure`，再处理客户端断开/failover。合并上游错误循环时不要丢掉这个调用。
+- 测试：`openai_first_output_timeout_test.go` 新增 DeepSeek 非流式响应头超时测试；`smart_ttft_guard_test.go` 新增失败证据测试；原有首输出超时、智能守卫、错误策略测试仍通过。
+
+**合并后重点回归：**
+
+```bash
+cd backend
+go test -tags=unit ./internal/service -run 'TestOpenAICompatibleFirstOutputTimeout|TestOpenAIForwardFirstOutputTimeout|TestOpenAINativeFirstOutputTimeout|TestSmartTTFT'
+go test -tags=unit ./internal/handler -run 'TestOpenAI'
+```
+
+### 10.4 生产配置
+
+线上配置已追加：
+
+```yaml
+gateway:
+  openai_compatible_first_output_timeout_seconds: 90
+```
+
+选择 90 秒的原因：低于 Cloudflare/客户端约 120 秒超时，可先取消当前账号并尝试另一个账号；首输出超时切换预算默认仍为 `openai_first_output_timeout_max_switches: 1`，避免单个请求超过客户端等待时间。该值仅对非 OpenAI 兼容族生效，官方 OpenAI 的既有超时配置不受影响。
+
+### 10.5 部署记录（2026-12-30）
+
+- 代码提交：`0db8dfaa7`
+- 镜像 Tag：`xj4007/sub2api:dev-main-compat-timeout-20261230T122800Z`
+- 镜像 Digest：`xj4007/sub2api@sha256:3a74ff4ccf59d63e82370ae2702b8b371e74711b5dd5e192b7e56a2b4fb0b57d`
+- 构建来源：`COMMIT=0db8dfaa7`，临时 Dockerfile `/tmp/Dockerfile.sub2api-deploy-20261229-merge`；Docker Hub push + fresh pull 校验一致；镜像内已核对 `openai_compatible_first_output_timeout_seconds`、`ObserveSmartTTFTFailure`、`first_output_timeout`。
+- 配置变更：所有五台业务服务器和本地实例的 `data/config.yaml` 均追加 `gateway.openai_compatible_first_output_timeout_seconds: 90`；原配置备份为 `data/config.yaml.backup-before-compat-timeout-20261230T122853Z`。
+- 五台业务服务器及构建机本地同库实例均更新到同一 Digest，全部 `running/healthy`、`restarts=0`，本机和公网 `/health`、`/healthy`、首页 200；`.env` 与更新后的 `config.yaml` 在发布前后 MD5 保持一致；无 migration 错误。
+- 部署前基线 Digest：`sha256:9e86e9d047c886fedc6aefc9415cbd2edb799cf0f77bdbb080f6ceba1e630ed5`。各节点发布备份（UTC）：
+  - App-2 `43.173.102.239`：`20261230T123921Z`
+  - App-11 `154.21.198.41`：`20261230T123958Z`
+  - App-13 `104.233.150.24`：`20261230T124036Z`
+  - App-14 `186.244.211.15`：`20261230T124111Z`
+  - App-15 `186.244.208.163`：`20261230T124147Z`
+  - 本地实例（9008）：`20261230T123529Z`
+- 线上智能守卫与旧 v4 暂停配置保持不变：`smart_ttft_guard:config` 为 `enabled=true, dry_run=false, groups=[5,12,21], channel_enabled=true, deepseek_strict_priority=true, probe_enabled=false`；`openai_text_guard:config` 为 `enabled=false`。
+- 回滚：
+  - 先恢复各节点 `data/config.yaml.backup-before-compat-timeout-20261230T122853Z`（移除 90 秒新键）；仅回滚配置会关闭首输出超时，但保留失败证据和兼容族代码；
+  - 需要完整回滚时按发布备份的 `docker-compose.image-dev-main.yml.backup-*` 回到 `sha256:9e86e9d047c886fedc6aefc9415cbd2edb799cf0f77bdbb080f6ceba1e630ed5`；
+  - 智能守卫状态不影响账号数据库；如需清理失败会话证据，可用 `smart_ttft_guard:config.epoch`。
+- 观察重点：DeepSeek 兼容族超过 90 秒未返回响应头是否提前换号、客户端 120 秒前是否收到结果、Ops 中是否出现 `first_output_timeout`/524 证据、同账号新会话是否仍正常、以及 `smart_ttft_signal` 中 `failure=true` 的会话避让情况。
