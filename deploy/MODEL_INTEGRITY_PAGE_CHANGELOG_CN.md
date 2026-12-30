@@ -713,3 +713,31 @@ node --check /tmp/mi-check.js
 - 镜像：`xj4007/sub2api:dev-main-d13e4e8d8-guardoff-20261228T041528Z`，Digest `sha256:f95570021beb94865440eb0ecf55ec463f2893857ed98b714ccd37ffaba4486a`；提交 `d13e4e8d8`；前版 `sha256:80584967b9933fc726fd52f584b84d6bde4434096076d9aaa1d6162120a74d20`。
 - 五台（App-2/11/13/14/15）逐台备份 → 拉取 → 写 Digest override → 只重建 sub2api → 核对：全部 running/healthy、restarts 0、`/health` 200。backup：`20261228T042423Z / 042442Z / 042507Z / 042529Z / 042559Z`。
 - 脚本改动（check.py）不需要重建镜像；已立即生效。
+
+## 27. #5 固定分组糖果题答错停调（2026-12-30 16:0x）
+
+### 27.1 需求
+
+`Codex(95%以上缓存)` #5 固定分组：除指纹不符停调外，糖果题答案明确不等于 21 也要暂停该账号该型号的调度。
+
+### 27.2 实现
+
+- 复用已有 `report_candy` 守卫动作与 `model_integrity_candy_guard:<model>` 的 account × model scope；`modelRateLimitKeysForRequest` 已对所有平台追加该 scope，因此 OpenAI 账号同样会被调度器挡住。
+- `check.py` 新增 `FIXED_CANDY_GUARD_ENABLED = True`：
+  - 固定分组糖果题明确答错（有答案且 ≠21）→ `report_candy fail` 停调该账号该型号；unknown/未答完不停；
+  - 新的 `query_openai_candy_guard_held()` 查询固定分组当前 held 账号；
+  - `run_scheduled_extra_tests` 每次运行都先跑这些 held 账号的「只复检糖果题」job，答 21 释放；并把这些账号从每小时常规抽测候选中排除；
+  - 主任务检测到固定分组糖果题 held 时，即使未到每小时扩展测试时间，也会启动扩展测试子进程，且用 `--only-candy-recheck` 保证只复检糖果题、不额外跑常规抽测；
+  - `main` 上报新增 `fixed_candy_recheck_pairs` 便于巡检汇报；`--no-extra-tests` 下不会因 held 启动。
+- #26 的 `CANDY_GUARD_ENABLED` 保持 `False`，不受影响。
+
+### 27.3 验证
+
+- 脚本离线用例 `/tmp/test_fixed_candy.py`：明确答错/无答案/unknown/复检/pass 的语义；常规抽测 + held 复检同时存在；`--only-candy-recheck` 只跑 held；固定分组与 #26 结果互不影响，全部通过。
+- Go 单测新增 `TestModelIntegrityCandyGuardScopeMakesOpenAIModelUnschedulable`：OpenAI 账号的 `gpt-6.3-astra` 被 candy scope 挡住、`gpt-6.2-sol` 不受影响；`go test ./internal/service -run ModelIntegrityCandyGuard` 通过。
+- 生产接口实测（临时）：账号 1154 / gpt-6.3-astra `report_candy fail` → `hold_applied`，`query_openai_candy_guard_held()` 可见；随后 `pass` → `released`，已清除，无残留。
+- 现有 `test_check_group10.py`、`test_check_12h.py` 均通过。
+
+### 27.4 部署
+
+- 本次只改 `/opt/sub2api-degrade-check/check.py` 与测试/文档，后端接口未改，不需要重建镜像；脚本立即生效。
