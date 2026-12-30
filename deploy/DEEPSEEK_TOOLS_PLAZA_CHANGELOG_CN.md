@@ -96,10 +96,15 @@ Office 按 1 页保守计费。
 - 归属缓存 TTL 与 `expires_at` / `expires_after` 对齐（另加 10 分钟宽限），
   到期后 Redis 键与上游文件都由各自机制清理。
 - 公开说明页 `https://sub2api.xhm.sarl/deepseek-tools` 的“文件有效期”章节已同步。
-- 1 小时过期实测：已上传 OpenAI 形状 / Anthropic 形状各 1 个文件
+- 1 小时过期实测（已确认自动清理）：OpenAI 形状 / Anthropic 形状各 1 个文件
   （`file-api-6b9ccfb8-c0fa-4da5-a1c8-c921e7df558e`、
   `file-api-f6467564-2579-450a-b284-220dd07b1807`），创建于 2026-12-29 23:47:40，
-  预计 2026-12-30 00:47:40 过期；到期后检查上游是否自动删除。
+  预计 2026-12-30 00:47:40 过期。2026-12-30 10:03 复查：
+  - OpenAI `/v1/files` 列表返回 0 个文件，Anthropic `/anthropic/v1/files` 列表同样为 0；
+  - 两个 ID 直接 GET 均返回 400 `file_id does not exist or is not created under your account`；
+  - 网关 Redis 归属键 `EXISTS=0`（TTL 已到期）；
+  - 网关 `GET /v1/files/:id` 返回 400“未绑定，请重新上传”，文件列表为空。
+  结论：DeepSeek 会按 `expires_at` 自动清理，OpenAI 形状与 Anthropic 形状都生效，无需手动删除。
 - 12 小时策略验证（2026-12-30 00:05 左右，本地实例）：
   - 不传 `expires_after`：响应 `expires_at - created_at = 43200` 秒，Redis TTL ≈ 43795；
   - 传 `expires_after[seconds]=3600`：保留 1 小时，TTL ≈ 4193；

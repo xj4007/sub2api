@@ -125,6 +125,7 @@ git log --oneline e478fb490..HEAD -- backend/internal/handler/deepseek_tools.go 
 - 上传成功时写 Redis：`deepseek_file_owner:<file_id>` = `用户ID|账号ID|platform`。
 - 上传前由 `ensureDeepseekFileExpiry` 统一补 12 小时 `expires_after`：未传则注入 43200；传更短（≥3600）保留；传更长压到 43200。
 - 归属 TTL：响应有 `expires_at` 时按剩余时间 + 10 分钟宽限；否则按请求体 `expires_after[seconds]` + 10 分钟宽限。
+- 已实测（2026-12-30）：1 小时 `expires_after` 的 OpenAI / Anthropic 形状文件到期后均从上游列表消失，GET 返回文件不存在；Redis 归属键也到期消失。
 - 请求解析优先级：Chat `content[].type=file`；Responses `input_image` / `input_file` / tool output image；Messages `image` / `document` `source.type=file`。
 - 归属用户要匹配请求用户；别人引用同一 file_id → 403。
 - 归属账号不可用（不存在/非 active/不可调度/`balance_low`/`balance_available=false`）→ 400 `FileOwnerReuploadMessage`。

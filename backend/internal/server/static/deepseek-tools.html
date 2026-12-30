@@ -459,6 +459,7 @@ print(r.json()[<span class="s">"page_count"</span>])</code></pre>
   -F <span class="s">'file=@photo.png'</span></code></pre>
   </div>
   <p class="lead-note"><code>expires_after[seconds]</code> 官方取值 3600–2592000（1 小时到 30 天）；本站会把最终有效期压到不超过 12 小时（43200 秒）。响应会带 <code>expires_at</code>（Unix 秒）；Anthropic 兼容形状不返回该字段，但同样按 12 小时清理。</p>
+  <div class="ok"><b>已实测（2026-12-30）：</b>上传时传 1 小时有效期的文件，到期后上游文件列表不再返回，<code>GET /v1/files/:id</code> 返回“文件不存在”；网关侧归属键也自动过期，原 <code>file_id</code> 会提示重新上传。可以依赖 12 小时自动清理。</div>
   <div class="note"><b>文件归属：</b>文件属于<b>上游 DeepSeek 账号</b>，同一账号的 API Key 共享，不能跨账号使用。本站会把每个 <code>file_id</code> 绑定到上传时的 DS 账号，后续引用自动钉回该账号；如果该账号停用或余额不足，会返回 400 并提示重新上传绑定到可用账号。</div>
 </section>
 
