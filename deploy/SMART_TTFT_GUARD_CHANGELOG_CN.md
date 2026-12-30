@@ -407,3 +407,11 @@ go test ./internal/service -run 'Test.*Text.*Guard|Test.*OpenAIText|TestRecordUs
 - Chat/Responses/Messages 的非流式文本请求也接入智能守卫上下文，用于失败证据和后续选择；成功首字样本仍只来自流式文本。
 - DeepSeek/GLM/Kimi/MiniMax/Grok 等非 OpenAI 兼容族的首输出超时由 `gateway.openai_compatible_first_output_timeout_seconds` 控制（本线上为 90 秒）；超时只取消当前请求的当前账号并换号，不再调用旧 `HandleStreamTimeout` 全局罚账号。
 - 详细代码文件、合并冲突点和发布记录见 `deploy/OPENAI_CLIENT_ERROR_POLICY_CN.md` §10。
+
+## 12. 2026-12-30 补充：后置内部 5xx 失败证据
+
+- 新增 `ObserveSmartTTFTFailureStatus` 与 handler 的 `observeSmartPostOutputFailure`。
+- Chat/Responses/Messages 在 fallback 502 或已提交 SSE 后失败的 non-failover 错误，也会写入当前会话/路由/长度档的失败证据；下一次请求的 `applySmartTTFTSelection` 会避让该路由并清除旧会话粘性。
+- 当前已经向客户端输出的流不会重放/不中途换号，只影响后续请求。
+- 不改变账号数据库与全局账号状态；渠道级仍用多人证据门槛。
+- 详细代码与合并点见 `deploy/OPENAI_CLIENT_ERROR_POLICY_CN.md` §11。

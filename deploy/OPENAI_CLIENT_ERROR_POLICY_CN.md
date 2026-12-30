@@ -401,3 +401,78 @@ gateway:
   - 需要完整回滚时按发布备份的 `docker-compose.image-dev-main.yml.backup-*` 回到 `sha256:9e86e9d047c886fedc6aefc9415cbd2edb799cf0f77bdbb080f6ceba1e630ed5`；
   - 智能守卫状态不影响账号数据库；如需清理失败会话证据，可用 `smart_ttft_guard:config.epoch`。
 - 观察重点：DeepSeek 兼容族超过 90 秒未返回响应头是否提前换号、客户端 120 秒前是否收到结果、Ops 中是否出现 `first_output_timeout`/524 证据、同账号新会话是否仍正常、以及 `smart_ttft_signal` 中 `failure=true` 的会话避让情况。
+
+---
+
+## 11. 后置内部 5xx 失败证据与会话粘性清除（2026-12-30 后续）
+
+对应代码提交：`245f29279`（`fix(openai): record post-output internal 5xx smart failures`）。
+
+### 11.1 背景
+
+`12-30 23:29–23:33` 出现 `gpt-6.2-sol`（#5，账号 1158）和 `deepseek-flash`（#21，账号 1006）的 502：
+
+- `gpt-6.2-sol` 的 Ops 记录为 `status_code=502`、`error_phase=internal`、`error_source=gateway`、`error_message=Upstream request failed`，错误体是 SSE `event: error`，耗时仅 0.7–1.5 秒，`upstream_errors` 为空；
+- `deepseek-flash` 的 23:33 记录为上游 502，`kind=stream_failed_after_output`，上游文案是 `Mistral: an empty reply ... request's limit was 128000 tokens`。
+
+这些不是“在向客户端输出前就失败”的可 failover 请求：客户端已经进入 SSE/流式响应阶段，按协议不能把当前流重放到另一个账号。它们的问题在于：失败没有被写入智能守卫的失败健康状态，因此同一会话/粘性绑定后续仍可能反复选择失败账号。
+
+### 11.2 实现规则
+
+1. 新增 `OpenAIGatewayService.ObserveSmartTTFTFailureStatus(ctx, c, account, model, status)`，用于记录**非 failover** 的内部/后置 5xx；
+2. `ObserveSmartTTFTFailure` 继续只识别 failover 错误/超时，内部复用 status 方法；
+3. Chat Completions、Responses、Messages 的 handler 在 fallback 502 或已提交 SSE 后失败的路径调用 `observeSmartPostOutputFailure`：
+   - 仅当错误不是请求级错误（`shouldReportOpenAIHTTPAccountFailure` 为真）且已经有 fallback/流已提交时记录；
+   - 写入当前请求的 `selectionCtx` 对应账号、路由、会话、输入长度档的失败样本；
+4. 失败样本仍遵循现有智能守卫隔离：
+   - 有会话时该会话 5 分钟避让失败路由；`applySmartTTFTSelection` 随后清除该会话旧粘性绑定；
+   - 无会话或弱会话不产生跨会话账号封禁；
+   - 渠道级仍要求多人/多条证据和容量下限；
+   - 不写 `accounts.extra.model_rate_limits`，不全局暂停账号，不修改 Redis 守卫配置；
+5. **当前已提交的流不重放**：本改动只影响后续请求，不能也不应该在已经输出后切换当前请求账号。
+
+### 11.3 代码与合并冲突点
+
+- `backend/internal/service/smart_ttft_guard.go`：
+  - `ObserveSmartTTFTFailure` 委托给 `ObserveSmartTTFTFailureStatus`；
+  - `ObserveSmartTTFTFailureStatus` 只接受 408/504/5xx，复用 `t.route`、会话窗口、渠道证据和写入预算；
+  - 合并上游时不要把它扩大成 400/413/429 等请求级错误的账号健康记录。
+- `backend/internal/handler/openai_gateway_handler.go`：
+  - `observeSmartPostOutputFailure` 统一处理后置失败证据；
+  - Chat/Responses/Messages 的 non-failover 错误分支接入；合并上游错误循环时保留调用，且不要放在 failover 成功分支导致正常换号重复记失败。
+- `backend/internal/handler/openai_chat_completions.go`、与 `openai_gateway_handler.go` 的 Responses/Messages 分支：fallback 写入或已提交 SSE 后调用，记录 502 状态。
+- `backend/internal/service/smart_ttft_guard_test.go`：新增 `TestSmartTTFTPostOutputFailureRecordsAndClearsSessionSticky`，验证一次后置 502 会写入会话避让并清除下一请求的会话粘性。
+
+**合并后重点检查：**
+
+```bash
+grep -R "ObserveSmartTTFTFailureStatus\|observeSmartPostOutputFailure" -n backend/internal
+cd backend
+go test -tags=unit ./internal/service -run 'TestSmartTTFT'
+go test -tags=unit ./internal/handler -run 'TestOpenAI'
+```
+
+### 11.4 部署记录（2026-12-30 深夜 / 2026-12-31 凌晨）
+
+- 代码提交：`245f29279`
+- 基线镜像：`xj4007/sub2api@sha256:3a74ff4ccf59d63e82370ae2702b8b371e74711b5dd5e192b7e56a2b4fb0b57d`
+- 镜像 Tag：`xj4007/sub2api:dev-main-post5xx-20261230T155813Z`
+- 镜像 Digest：`xj4007/sub2api@sha256:c70a81844f76bfe63d4309afb972f9297c2cd262d0804aba7240de6cea5a1c03`
+- 构建来源：`COMMIT=245f29279`；镜像内已核对 `ObserveSmartTTFTFailureStatus`、`observeSmartPostOutputFailure`；push + fresh pull 一致。
+- 本次**不修改配置**，只替换镜像；`data/config.yaml`、`.env` 和智能守卫配置保持不变（配置 MD5 `8424083e2b06f29fc371bcfa937eb5ea`，`smart_ttft_guard:config` 仍启用，旧 v4 仍停用）。
+- 五台业务服务器和本地同库实例均更新到同一 Digest，全部 `running/healthy`、`restarts=0`；本机和公网 `/health`、`/healthy`、首页 200；无 migration 错误。
+- 各节点发布备份（UTC）：
+  - App-2 `43.173.102.239`：`20261230T161047Z`
+  - App-11 `154.21.198.41`：`20261230T161127Z`
+  - App-13 `104.233.150.24`：`20261230T161212Z`
+  - App-14 `186.244.211.15`：`20261230T161250Z`
+  - App-15 `186.244.208.163`：`20261230T161337Z`
+  - 本地实例（9008）：`20261230T160632Z`
+- 回归测试：
+  - `go test -tags=unit ./internal/service -run 'TestSmartTTFT'` 通过；
+  - `go test -tags=unit ./internal/handler -run 'TestOpenAI|TestGatewayEnsureForwardErrorResponse'` 通过；
+  - 相关 `TestSmartTTFTFailure|TestSmartTTFTPostOutput|TestOpenAICompatibleFirstOutputTimeout|TestOpenAIRequestBodyLimitFailover` 通过。
+- 回滚：
+  - 恢复对应节点 `.env.backup-20261230T160632Z` / `docker-compose.image-dev-main.yml.backup-*`（各业务节点发布备份时间见上），回到基线 `3a74...`；
+  - 或回退代码提交 `245f29279` 后重新构建；智能守卫状态不影响账号数据库，可用 `smart_ttft_guard:config.epoch` 清理旧失败会话证据。
+- 上线后的预期行为：下一次出现同类后置内部 5xx 时，会为当前会话写入避让并清除粘性；**当前已输出流的那次请求仍不会中途换号**。如果上线后仍看到 1158 重复，先确认对应新 Ops 记录是否已被记录为失败证据以及请求是否有显式会话/粘性键。
