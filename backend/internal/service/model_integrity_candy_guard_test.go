@@ -119,3 +119,27 @@ func TestModelIntegrityCandyGuardDryRunAndNoMinAvailable(t *testing.T) {
 		t.Fatal("expected error for unknown verdict")
 	}
 }
+
+func TestModelIntegrityCandyGuardScopeMakesOpenAIModelUnschedulable(t *testing.T) {
+	scope := modelIntegrityCandyGuardScope("gpt-6.3-astra")
+	account := &Account{
+		ID:          1123,
+		Platform:    PlatformOpenAI,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra: map[string]any{
+			modelRateLimitsKey: map[string]any{
+				scope: map[string]any{
+					"rate_limit_reset_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					"reason":              modelIntegrityCandyGuardReason + ":answer!=21",
+				},
+			},
+		},
+	}
+	if account.IsSchedulableForModelWithContext(context.Background(), "gpt-6.3-astra") {
+		t.Fatal("#5 candy guard scope should make gpt-6.3-astra unschedulable")
+	}
+	if !account.IsSchedulableForModelWithContext(context.Background(), "gpt-6.2-sol") {
+		t.Fatal("#5 candy guard must not block other models")
+	}
+}

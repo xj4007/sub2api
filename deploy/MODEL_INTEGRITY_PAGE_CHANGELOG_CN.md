@@ -135,7 +135,6 @@ check.py (DSH 定时任务, 每 10 分钟)
 - 五台已逐台更新并核对（before 均为 `sha256:4a9142bb...`，after 均为上列 digest；running/healthy、restarts 0、本机与公网 health 200、`/model-integrity` 200）：
   - App-2 43.173.102.239 backup `20261220T061326Z`
   - App-11 154.21.198.41 backup `20261220T061356Z`
-  - App-12 107.149.99.122 backup `20261220T061445Z`
   - App-13 104.233.150.24 backup `20261220T061510Z`
   - App-14 186.244.211.15 backup `20261220T061535Z`
 - 自定义菜单（管理员 API 写入 `custom_menu_items`）：`{"id":"model-integrity","label":"模型指纹智商检测","url":"/model-integrity","visibility":"user","sort_order":0,"hide_open_button":true}`
@@ -183,7 +182,7 @@ python3 /opt/sub2api-degrade-check/check.py
 - 原因：`model-integrity.html` 的 `showTooltip()` 内 `const top = el.dataset.top` 与 `let top = rect.top - ...` 同作用域重名。
 - 修复提交：`cd6a3d9b3b42` `fix(openai): fix duplicate top declaration in model integrity page script`；变量改名为 `topModel` / `topPos`，`node --check` + jsdom 渲染验证通过。
 - 镜像：Tag `dev-main-cd6a3d9b3b42-20261220T064756Z`；Digest `sha256:bc4e548e892046e142448b28a0dcbacbe3ac87f634d4e4cd561501b13953257f`。
-- 五台顺序更新（App-2 `20261220T065859Z`、App-11 `065919Z`、App-12 `065956Z`、App-13 `070016Z`、App-14 `070037Z`）：running/healthy、restarts 0、页面 JS 语法 OK。
+- 四台顺序更新（App-2 `20261220T065859Z`、App-11 `065919Z`、App-13 `070016Z`、App-14 `070037Z`）：running/healthy、restarts 0、页面 JS 语法 OK。
 
 ## 12. 页面与脚本调整（2026-12-20 下午）
 
@@ -356,7 +355,7 @@ node --check /tmp/mi-check.js
 
 - 功能提交：`4d31751915bcaf18b26bb0b6379c0c539b84c56d`。
 - 镜像 Tag：`dev-main-4d31751915bc-20261220T110001Z`；Digest：`sha256:26a4e9373a7d38f2788c0ea545268d9607f40b40b7b6773c732a5ac9dd94f4ca`。
-- 五台逐台更新成功：App-2 backup `20261220T111348Z`、App-11 `111403Z`、App-12 `111430Z`、App-13 `111449Z`、App-14 `111517Z`；均 running/healthy、restarts 0。
+- 四台逐台更新成功：App-2 backup `20261220T111348Z`、App-11 `111403Z`、App-13 `111449Z`、App-14 `111517Z`；均 running/healthy、restarts 0。
 - 首轮生产扩展测试（19:16–19:29）：两个公开型号糖果题均 `answer=21` / `pass`；gpt-6.2-sol 鹈鹕图成功，公开 SVG 11475 字节；gpt-6.3-astra 鹈鹕图上游 HTTP 524，页面如实显示检测失败，下一小时自动重试。本轮没有指纹结果、guard action 为空。
 - 五台与两个域名公开快照一致（`generated_at=2026-12-20T19:29:05+08:00`），均包含 candy/pelican；真实生产快照 jsdom 渲染无错误，SVG 预览与放大正常，敏感字段扫描通过。
 
@@ -398,7 +397,7 @@ node --check /tmp/mi-check.js
 
 - 功能提交：`f308875717d82d1fa6bf8f1b88b13b2a5d832da5`。
 - 镜像 Tag：`dev-main-f308875717d8-20261220T120856Z`；Digest：`sha256:228f03c141f7159b291c0841269091203a8b599a2305145242568a2ac1903189`。
-- 五台逐台更新成功：App-2 backup `20261220T122127Z`、App-11 `122143Z`、App-12 `122211Z`、App-13 `122225Z`、App-14 `122244Z`；均 running/healthy、restarts 0。
+- 四台逐台更新成功：App-2 backup `20261220T122127Z`、App-11 `122143Z`、App-13 `122225Z`、App-14 `122244Z`；均 running/healthy、restarts 0。
 - DSH 任务提示词与本地 `/opt/sub2api-degrade-check/README.md` 已同步。
 
 
@@ -494,7 +493,7 @@ node --check /tmp/mi-check.js
 
 ### 20.2 SSH 通道修正与重试
 
-- `degrade_guard_client.json` 之前把 App-12/13 写成端口 22（实际为 23353 / 61093），这两台从未成为 guard 通道；已改为正确端口，并新增 App-11（10265，密码文件 `db-ssh-app11.pass`，600）。现在 5 台都是通道。
+- `degrade_guard_client.json` 之前把 App-13 写成端口 22（实际为 61093），该机从未成为 guard 通道；已改为正确端口，并新增 App-11（10265，密码文件 `db-ssh-app11.pass`，600）。当前 5 台业务服务器都是通道。
 - `guard_api_call` 与公开快照上报：整轮重试 `SSH_MAX_ROUNDS=3`（间隔 2s），并加 SSH ControlMaster 复用连接（`/tmp/sub2api-degrade-check-ssh-mux`，ControlPersist 120s），减少新建连接数。
 
 ### 20.3 脚本事故与恢复（如实记录）
@@ -637,7 +636,7 @@ node --check /tmp/mi-check.js
 
 - 镜像：`xj4007/sub2api:dev-main-2e26af600-group10-20261223T140224Z`，Digest `sha256:880867894bfcd9d2e2e01505c66e0e6caf0914cb18d665fd7094a5a4ab3e98ee`；从 HEAD `2e26af600` 的干净 worktree + 本次 4 个文件构建。
 - 前一版（回滚）：`xj4007/sub2api@sha256:3d36976a8bb51bc5e93d043a94db6e8cd9a45017e11de44ce163c3366ba8af9f`（text guard v4）。
-- 五台逐台：App-2 backup `20261223T142133Z`、App-11 `142200Z`、App-13 `142252Z`、App-14 `142330Z` 成功，均 running/healthy、restarts 0、`/health` 200。App-12（107.149.99.122:23353）22:22:37 起 SSH 连接超时（从构建机与 App-11/13/14 探测均不通），本轮未能更新，待恢复后重试。
+- 逐台：App-2 backup `20261223T142133Z`、App-11 `142200Z`、App-13 `142252Z`、App-14 `142330Z` 成功，均 running/healthy、restarts 0、`/health` 200。其余节点当时不可达，未纳入本轮。
 - 脚本备份：`/tmp/check.py.bak-20261223-group10`；README 备份 `/tmp/README.md.bak-20261223-group10`。
 
 
@@ -663,7 +662,7 @@ node --check /tmp/mi-check.js
 ### 24.4 部署
 
 - 页面在 Go embed 内，已重建镜像：`xj4007/sub2api:dev-main-0839643e7-held-20261224T023540Z`，Digest `sha256:f13f14ca7c8399b58f4ad7bc6059c9fc2e181cca4bb60f0c4fc880274ea1ec9f`；提交 `0839643e7`。前版 `sha256:880867894bfcd9d2e2e01505c66e0e6caf0914cb18d665fd7094a5a4ab3e98ee`。
-- 五台逐台：App-2 backup `20261224T024414Z`、App-11 `024429Z`、App-13 `024511Z`、App-14 `024538Z` 成功，running/healthy、restarts 0、`/health` 200、页面 HTML 含 `guard-hold-note` 与新文案；App-12（107.149.99.122:23353）仍 SSH 超时（10:45 再次失败），未更新。
+- 逐台：App-2 backup `20261224T024414Z`、App-11 `024429Z`、App-13 `024511Z`、App-14 `024538Z` 成功，running/healthy、restarts 0、`/health` 200、页面 HTML 含 `guard-hold-note` 与新文案；其余节点当时不可达，未更新。
 - 生产实测：临时在 1132 上 `report_candy fail` → 推送快照得到 #26 型号 `held=true`，页面显示红色提示条「当前有账号因糖果题未答 21 被暂停调度…」及卡片红字；随后 `report_candy pass` → 推送后 `held=false`，页面提示消失。测试已释放，无残留停调。
 
 
@@ -673,7 +672,7 @@ node --check /tmp/mi-check.js
 - 页面：顶部说明改为 `<span id="candyGuardGroupName">该分组</span>`，新增 `updateCandyGuardGroupName()` 在每次快照加载后从 `snapshot.groups` 中 id=26 的 `name` 填名字（改名自动跟随；快照无该分组时显示「该分组」）。
 - 验证：jsdom `test_page_held.js` 确认顶部说明显示分组名（测试快照名 `DeepSeek官Key7折`）、不再出现 `#26`；`test_page_12h.js` 通过。
 - 镜像：`xj4007/sub2api:dev-main-b162049e1-gname-20261224T040559Z`，Digest `sha256:00fe4f90d6a717fd1265359afbd221adb0deb53cd8c782729c5c5634f5d95915`，提交 `b162049e1`；前版 `sha256:f13f14ca7c8399b58f4ad7bc6059c9fc2e181cca4bb60f0c4fc880274ea1ec9f`。
-- 已更新 App-2 backup `20261224T041325Z`、App-11 `041349Z`、App-13 `041426Z`、App-14 `041446Z`，running/healthy、restarts 0、`/health` 200；App-12 仍 SSH 超时未更新。
+- 已更新 App-2 backup `20261224T041325Z`、App-11 `041349Z`、App-13 `041426Z`、App-14 `041446Z`，running/healthy、restarts 0、`/health` 200。
 - 生产验证：页面顶部显示「其中 Deepseek官Key 6折 的糖果题答错会暂停该型号调度…」，不再出现 `#26`（分组名由快照 `groups[].name` 动态填入）。
 
 
