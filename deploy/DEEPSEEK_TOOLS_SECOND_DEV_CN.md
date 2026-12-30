@@ -261,8 +261,8 @@ pnpm run build
 
 当前生产镜像（截至 2026-12-29）：
 
-- 标签：`xj4007/sub2api:dev-main-deepseek-tools-20261229T155543Z`
-- digest：`sha256:bf06d2e3ea418fa3cffe7e84c9a75beeeedcb4f9c38b785073727191cc6a7ffc`
+- 标签：`xj4007/sub2api:dev-main-deepseek-tools-20261230T020453Z`
+- digest：`sha256:63a79cfcd639a0637321d101f00c317ad74b828c5e0e23a560ae68a73f3335a0`
 - 5 台业务服务器 + 构建机本地实例，全部 healthy。
 
 上线后验证：
