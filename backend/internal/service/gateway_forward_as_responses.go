@@ -241,13 +241,16 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
+		if isOpenAIContextWindowError(upstreamMsg, respBody) && upstreamMsg != "" {
+			if resp.StatusCode == http.StatusRequestEntityTooLarge {
+				statusCode = http.StatusBadRequest
+			}
+			message = upstreamMsg
+		}
 		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
 			statusCode, message = http.StatusBadRequest, upstreamMsg
 		}
-		errCode := "server_error"
-		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
-			errCode = "invalid_request_error"
-		}
+		errCode := OpenAICompatClientErrorType(statusCode)
 		writeResponsesError(c, statusCode, errCode, message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
@@ -952,17 +955,12 @@ func mapUpstreamStatusCode(code int) int {
 // status and message for the Chat Completions and Responses compatibility
 // entrypoints.
 //
-// Statuses that describe the caller's own request (400/404/413/422) keep their
-// status and sanitized upstream message. Every other status - notably 410 Gone
-// from a migrated upstream base URL - is an account/upstream-level condition:
-// it is collapsed into a generic 502 so these entrypoints match /v1/messages
-// and do not expose upstream migration hints.
+// Statuses that describe the caller's own request (400/404/422) keep their
+// status and sanitized upstream diagnostic. 413 keeps its status but uses the
+// fixed payload-too-large message. Every other status - notably 410 Gone from
+// a migrated upstream base URL - is an account/upstream-level condition and is
+// collapsed by the shared client error policy instead of exposing upstream
+// details.
 func mapCompatClientError(statusCode int, upstreamMessage string) (int, string) {
-	switch statusCode {
-	case http.StatusBadRequest, http.StatusNotFound,
-		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return statusCode, upstreamMessage
-	default:
-		return http.StatusBadGateway, "Upstream request failed"
-	}
+	return OpenAICompatClientError(statusCode, upstreamMessage)
 }

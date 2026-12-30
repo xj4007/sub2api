@@ -1216,12 +1216,17 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 			openAIUpstreamClientErrorFallbackMessage,
 		)
 	} else if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
-		if resp.StatusCode == http.StatusBadRequest {
+		// Some providers label a context-window failure as 413. Normalize only
+		// that status to the request-scoped 400; other statuses keep their
+		// operational mapping and diagnostic.
+		clientStatus := resp.StatusCode
+		if clientStatus == http.StatusRequestEntityTooLarge {
+			clientStatus = http.StatusBadRequest
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
 		writeOpenAIPassthroughStructuredErrorEnvelope(
 			c,
-			resp.StatusCode,
+			clientStatus,
 			resp.Header,
 			body,
 			account,

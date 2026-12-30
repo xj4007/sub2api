@@ -211,7 +211,7 @@ func TestSmartTTFTSelectionIgnoresOfficialDeepseek(t *testing.T) {
 	third := smartTTFTTestAccount(2, PlatformDeepseek, "https://relay.example.com/v1", 2)
 	require.False(t, isOfficialDeepseekAccount(third))
 	svc := smartTTFTTestService(&smartTTFTTestCache{})
-	req := OpenAIAccountScheduleRequest{GroupID: ptrInt64(21), Platform: PlatformDeepseek, RequestedModel: "deepseek-flash", StickyWeighted: true}
+	req := OpenAIAccountScheduleRequest{GroupID: smartTTFTPtrInt64(21), Platform: PlatformDeepseek, RequestedModel: "deepseek-flash", StickyWeighted: true}
 	got, migrated := svc.filterSmartDeepseekStrictPriorityTier(context.Background(), req, []*Account{third, official})
 	require.False(t, migrated)
 	require.Len(t, got, 2)
@@ -225,7 +225,7 @@ func TestSmartTTFTSelectionIgnoresOfficialDeepseek(t *testing.T) {
 	require.Equal(t, int64(4), got[0].ID)
 }
 
-func ptrInt64(v int64) *int64 { return &v }
+func smartTTFTPtrInt64(v int64) *int64 { return &v }
 
 func TestSmartTTFTChannelPauseNeedsNonHighEvidenceAndCapacityFloor(t *testing.T) {
 	now := time.Now().UnixMilli()

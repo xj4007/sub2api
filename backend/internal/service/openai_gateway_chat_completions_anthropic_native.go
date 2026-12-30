@@ -152,16 +152,28 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 			}
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
-		statusCode := mapUpstreamStatusCode(resp.StatusCode)
-		if safeguardHit && isBedrockContentFilterError(resp.StatusCode, respBody) {
-			statusCode = http.StatusBadRequest
+		statusCode, errType, clientMsg := OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg)
+		if !safeguardHit && isOpenAIContextWindowError(upstreamMsg, respBody) && upstreamMsg != "" {
+			clientMsg = upstreamMsg
+			if resp.StatusCode == http.StatusRequestEntityTooLarge {
+				statusCode, errType = http.StatusBadRequest, "invalid_request_error"
+			}
 		}
-		errType := "server_error"
-		if (statusCode == http.StatusBadRequest || (safeguardHit && statusCode == http.StatusForbidden)) &&
-			(GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
-			errType = "invalid_request_error"
+		if safeguardHit {
+			// Preserve content-safety refusal semantics; its message is already
+			// sanitized and is the actionable reason the request was refused.
+			statusCode = mapUpstreamStatusCode(resp.StatusCode)
+			if isBedrockContentFilterError(resp.StatusCode, respBody) {
+				statusCode = http.StatusBadRequest
+			}
+			errType = "server_error"
+			if (statusCode == http.StatusBadRequest || statusCode == http.StatusForbidden) &&
+				(GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
+				errType = "invalid_request_error"
+			}
+			clientMsg = upstreamMsg
 		}
-		writeChatCompletionsError(c, statusCode, errType, upstreamMsg)
+		writeChatCompletionsError(c, statusCode, errType, clientMsg)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 

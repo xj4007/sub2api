@@ -811,33 +811,20 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
-	// Return appropriate error response
-	var errType, errMsg string
-	var statusCode int
-
-	switch resp.StatusCode {
-	case 401:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream authentication failed, please contact administrator"
-	case 402:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream payment required: insufficient balance or billing issue"
-	case 403:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream access forbidden, please contact administrator"
-	case 429:
-		statusCode = http.StatusTooManyRequests
-		errType = "rate_limit_error"
-		errMsg = "Upstream rate limit exceeded, please retry later"
-	default:
-		statusCode = http.StatusBadGateway
-		errType = "upstream_error"
-		errMsg = "Upstream request failed"
-	}
+	// Return appropriate error response. Operational errors use the shared
+	// gateway catalog so credential, billing, migration and raw upstream text
+	// never reach the client; request-scoped context errors keep their useful
+	// sanitized diagnostic below.
+	statusCode, errType, errMsg := OpenAIStandardUpstreamClientError(resp.StatusCode)
 	if isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "" {
+		// A 413 carrying a context-window diagnostic is a request-scoped
+		// failure; normalize it to 400 so clients compact/resend. Other
+		// upstream statuses keep their operational mapping but retain the
+		// sanitized diagnostic.
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			statusCode = http.StatusBadRequest
+			errType = "invalid_request_error"
+		}
 		errMsg = upstreamMsg
 	}
 
@@ -1028,31 +1015,41 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 
 	MarkResponseCommitted(c)
 
-	// Map status code to error type and write response
+	// Map status code to error type and write response. Preserve the existing
+	// content-safety semantics, preserve request-scoped diagnostics for
+	// 400/404/422, use fixed wording for 413, and collapse operational
+	// upstream errors to the shared gateway catalog.
 	clientStatus := resp.StatusCode
 	errType := "api_error"
-	if safeguardHit && isBedrockContentFilterError(resp.StatusCode, body) {
+	clientMsg := upstreamMsg
+	switch {
+	case safeguardHit && isBedrockContentFilterError(resp.StatusCode, body):
 		clientStatus = http.StatusBadRequest
 		errType = "invalid_request_error"
 		MarkOpsRequestScopedError(c, errType)
-	} else {
-		switch {
-		case clientStatus == 400:
+	case safeguardHit && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden):
+		errType = "invalid_request_error"
+		MarkOpsRequestScopedError(c, errType)
+	case !safeguardHit && isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "":
+		clientStatus, errType, clientMsg = OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg)
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			clientStatus = http.StatusBadRequest
 			errType = "invalid_request_error"
-			MarkOpsRequestScopedError(c, errType)
-		case clientStatus == http.StatusForbidden && safeguardHit:
-			errType = "invalid_request_error"
-			MarkOpsRequestScopedError(c, errType)
-		case clientStatus == 404:
-			errType = "not_found_error"
-		case clientStatus == 429:
-			errType = "rate_limit_error"
-		case clientStatus >= 500:
-			errType = "api_error"
 		}
+		clientMsg = upstreamMsg
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge {
+			MarkOpsRequestScopedError(c, errType)
+		}
+	case isOpenAIRequestScopedClientStatus(resp.StatusCode):
+		clientStatus, errType, clientMsg = OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg)
+		if resp.StatusCode == http.StatusBadRequest {
+			MarkOpsRequestScopedError(c, errType)
+		}
+	default:
+		clientStatus, errType, clientMsg = OpenAIStandardUpstreamClientError(resp.StatusCode)
 	}
 
 	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
-	writeError(c, clientStatus, errType, upstreamMsg)
+	writeError(c, clientStatus, errType, clientMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }
