@@ -301,14 +301,27 @@ func (s *OpenAIGatewayService) ObserveSmartTTFT(ctx context.Context, c *gin.Cont
 // request-local timeout/failover handles the current request; this evidence
 // protects the next request ("continue") when the client has already gone away.
 func (s *OpenAIGatewayService) ObserveSmartTTFTFailure(ctx context.Context, c *gin.Context, a *Account, model string, err error) {
-	if s == nil || a == nil || err == nil {
+	status, ok := smartTTFTFailureStatus(err)
+	if !ok {
+		return
+	}
+	s.ObserveSmartTTFTFailureStatus(ctx, c, a, model, status)
+}
+
+// ObserveSmartTTFTFailureStatus records a known failed upstream attempt even
+// when the service could not return an UpstreamFailoverError (for example an
+// in-stream/after-output 502 fallback). These failures are still useful for
+// future routing: they must not re-enable failover of the current committed
+// stream, but they should steer the next request away from the failed route.
+func (s *OpenAIGatewayService) ObserveSmartTTFTFailureStatus(ctx context.Context, c *gin.Context, a *Account, model string, status int) {
+	if s == nil || a == nil {
+		return
+	}
+	if status != http.StatusRequestTimeout && status != http.StatusGatewayTimeout && status < http.StatusInternalServerError {
 		return
 	}
 	t := smartRequest(ctx)
 	if t == nil {
-		return
-	}
-	if _, ok := smartTTFTFailureStatus(err); !ok {
 		return
 	}
 	route, _ := t.route(a, model)

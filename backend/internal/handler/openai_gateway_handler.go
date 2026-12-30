@@ -95,6 +95,25 @@ func shouldReportOpenAIHTTPAccountFailure(c *gin.Context, err error) bool {
 	return err != nil && !shouldSkipOpenAIAccountFailureReport(c, err)
 }
 
+// observeSmartPostOutputFailure records a non-failover 5xx (including an
+// in-stream/internal fallback after a stream has already started) as smart
+// health evidence for the next request. It never attempts to replay the
+// current committed response; the smart session avoid clears the next
+// request's sticky binding through applySmartTTFTSelection.
+func (h *OpenAIGatewayHandler) observeSmartPostOutputFailure(selectionCtx context.Context, c *gin.Context, account *service.Account, model string, err error, wroteFallback, upstreamCommunicated bool) {
+	if h == nil || h.gatewayService == nil || account == nil || err == nil {
+		return
+	}
+	if !shouldReportOpenAIHTTPAccountFailure(c, err) {
+		return
+	}
+	committed := upstreamCommunicated || service.IsResponseCommitted(c)
+	if !wroteFallback && !committed && (c == nil || c.Writer == nil || !c.Writer.Written()) {
+		return
+	}
+	h.gatewayService.ObserveSmartTTFTFailureStatus(selectionCtx, c, account, model, http.StatusBadGateway)
+}
+
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
 // ended the way a healthy client ends one, rather than through an upstream or
 // account fault.
@@ -1367,6 +1386,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				if !upstreamErrorAlreadyCommunicated {
 					wroteFallback = h.ensureForwardErrorResponse(c, streamStarted)
 				}
+				h.observeSmartPostOutputFailure(selectionCtx, c, account, forwardModel, err, wroteFallback, upstreamErrorAlreadyCommunicated)
 				fields := []zap.Field{
 					zap.Int64("account_id", account.ID),
 					zap.Bool("fallback_error_response_written", wroteFallback),
@@ -2093,6 +2113,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
 				}
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
+				h.observeSmartPostOutputFailure(selectionCtx, c, account, currentRoutingModel, err, wroteFallback, service.IsResponseCommitted(c))
 				reqLog.Warn("openai_messages.forward_failed",
 					zap.Int64("account_id", account.ID),
 					zap.Bool("fallback_error_response_written", wroteFallback),

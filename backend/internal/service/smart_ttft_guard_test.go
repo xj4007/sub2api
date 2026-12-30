@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -360,4 +361,45 @@ func TestSmartTTFTFailureStatusOnlyRecordsOperationalFailures(t *testing.T) {
 		_, ok := smartTTFTFailureStatus(err)
 		require.False(t, ok, "error %v", err)
 	}
+}
+
+func TestSmartTTFTPostOutputFailureRecordsAndClearsSessionSticky(t *testing.T) {
+	cfg := smartTTFTConfig{Enabled: true, DryRun: false, Groups: []int64{21}, Channel: true}
+	one := smartTTFTTestAccount(1158, PlatformOpenAI, "https://one.example.com/v1", 1)
+	two := smartTTFTTestAccount(1047, PlatformOpenAI, "https://two.example.com/v1", 2)
+	cache := &smartTTFTTestCache{}
+	svc := smartTTFTTestService(cache)
+	req := newSmartTTFTTestRequest(cfg, 21, one)
+	ctx := context.WithValue(context.Background(), smartTTFTContextKey{}, req)
+	route, _ := req.route(one, req.model)
+	require.NotEmpty(t, route)
+
+	// This is the shape used for a post-output/internal 502 fallback that was
+	// not an UpstreamFailoverError. It must still become next-request evidence.
+	svc.ObserveSmartTTFTFailureStatus(ctx, nil, one, req.model, http.StatusBadGateway)
+
+	require.Eventually(t, func() bool {
+		raw, ok := cache.values[req.sessionKey()]
+		if !ok {
+			return false
+		}
+		var st smartSessionState
+		if err := smartDecode(raw, &st); err != nil {
+			return false
+		}
+		return st.Avoid == route && st.Until > time.Now().UnixMilli()
+	}, 2*time.Second, 10*time.Millisecond)
+
+	svc.rateLimitService.tempUnschedCache = cache
+	scheduleReq := OpenAIAccountScheduleRequest{
+		GroupID: &req.group, Platform: PlatformOpenAI, RequestedModel: req.model,
+		StickyAccountID: one.ID,
+	}
+	got := svc.applySmartTTFTSelection(ctx, &scheduleReq, []*Account{one, two})
+	require.Len(t, got, 1)
+	require.Equal(t, two.ID, got[0].ID)
+	require.Zero(t, scheduleReq.StickyAccountID, "next request must clear the failed session sticky binding")
+
+	// Request-scoped 4xx must not create failure evidence.
+	svc.ObserveSmartTTFTFailureStatus(ctx, nil, two, req.model, http.StatusBadRequest)
 }
