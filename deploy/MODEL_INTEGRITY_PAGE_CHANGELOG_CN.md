@@ -743,3 +743,43 @@ node --check /tmp/mi-check.js
 ### 27.4 部署
 
 - 本次只改 `/opt/sub2api-degrade-check/check.py` 与测试/文档，后端接口未改，不需要重建镜像；脚本立即生效。
+
+## 28. DeepSeek / GLM 渠道别名与中性展示（2026-12-30 20:4x–21:3x）
+
+### 28.1 需求
+
+- `deepseek-flash` 识别为 `deepseek-v4.1-flash-1017` / `deepseek-v4.1-flash-1214` 等版本号都合理；后续新版本（如 `deepseek-v4.2-flash`）也应合理。
+- `glm-5.3-flash` 识别为 `glm-5.3-flashx` 是同一模型、特征相符。
+- 只有 OpenAI 特殊：`gpt-6.3-astra` / `gpt-6.2-sol` 会被降级路由到 luna，所以 OpenAI 检测保持严格，仍显示「特征不符」。
+- 修改另外两个渠道（`platform=deepseek` / `zhipu`）的显示逻辑，不显示「特征不符」。
+
+### 28.2 实现（仅 `/opt/sub2api-degrade-check/check.py`）
+
+- 新增 `model_matches_declared(target, bank_model)`：
+  - 先查精确白名单 `GROUP_MODEL_ACCEPTED`（`deepseek-flash` 现含 v4.1/v4 各版本；`glm-5.3-flash` 含 `glm-5.3-flash` / `glm-5.3-flashx`）；
+  - 再查 `GROUP_MODEL_ALIAS_FAMILIES`：`deepseek-flash` 匹配 `deepseek-*` 且含 `-flash`；`glm-5.3-flash` 匹配 `glm-*` 且含 `-flash`；排除 `-pro` / `-lite` / `-air` / `-mini`。
+  - OpenAI 无别名规则，保持精确白名单。
+- `run_group_fingerprint`：用别名匹配从 bank 中取 `accepted_in_bank` 再交给 `classify`；别名命中时 verdict 正常为 `expected`，不再误判 `other_model`，也不再报「不在指纹库」。
+- 公共状态映射：新增 `RELAXED_MISMATCH_PLATFORMS = {"deepseek", "zhipu"}`。
+  - `_verdict_to_public_state(verdict, relaxed=True)`：`known_degraded` / `other_model` → 中性 `unknown`；`expected` → `pass`。
+  - `_build_model_report`：relaxed 平台 unknown 且 verdict 为 other_model/known_degraded 时 headline 为「识别为其他型号」。
+  - `_build_public_evidence(..., relaxed=True)`：身份/家族不符的项改为 `info`（仅记录），文案不再出现「不符」，无红色证据；relaxed 平台候选 `is_declared` 用别名规则。
+  - `_aggregate_results`、`build_public_snapshot` 按平台传入 `relaxed`。
+- 旧数据兼容：
+  - `_relax_group_state` 在 `_clean_group_state`（非固定分组）与 `build_public_snapshot` 补齐 platform 时执行；
+  - `_relax_report`：旧报告 top 命中别名且样本足够（`used_outputs >= expected_output`）→ pass/expected/特征一致；其他家族旧 fail → unknown/识别为其他型号，证据改 info，pool 计数改为未知；
+  - `_relax_history_point`：只重解释 `other_model` / `known_degraded` 的旧点，`inconclusive` 保持中性，避免样本不足被升级。
+- 下游未改：后端、页面、镜像均无需变更；页面 `unknown` 显示灰色「证据不足」，卡片标题用 headline「识别为其他型号」。
+- README 增加别名规则说明；新增离线测试 `/tmp/test_check_aliases.py`。
+
+### 28.3 验证
+
+- 离线：`/tmp/test_check_aliases.py` 覆盖别名矩阵（v4.1-1017/1214/v4.2-flash、glm flashx、pro/lite 排除、OpenAI 严格）、relaxed 证据与计数、旧报告/历史迁移、OpenAI 固定分组不迁移；与 `test_check_12h.py`、`test_check_group10.py`、`test_fixed_candy.py`、`test_candy_heldflag.py` 全部通过。
+- 真实数据：原始 21 组 v4.1-1214 与 1006/v4.1-flash 的 fpd 结果在新规则下都是 `expected`；23 组 19:59 的 `glm-5.3-flashx` 原始结果也为 `expected`，旧报告迁移后为 pass/特征一致。
+- 线上快照：21 组 deepseek-flash 已为 pass/expected/特征一致（top `deepseek-v4.1-flash-1017`，identity 证据写明「属于申报型号 deepseek-flash 的同系列/等价型号」）；26 组仍 pass；23 组最近多次 fpd 超时（error/检测失败），无新别名结果可展示，历史中的其他家族结果已转为中性。
+- 修复映后问题：旧历史迁移最初会把 `inconclusive` 也重解释，已限制为 `other_model`/`known_degraded`；池计数改为保留 error 数。
+
+### 28.4 部署
+
+- 本次只改本地脚本、测试与文档，后端/页面未改，不需要重建镜像；脚本已即时生效，下一次 10 分钟轮询自动推送新快照。
+- 备注：GLM 账号 1153 的 fpd 在 21:0x–21:3x 连续多次 360 秒超时，属上游/工具侧超时，不是别名逻辑问题；后续成功轮次会按新规则展示。
