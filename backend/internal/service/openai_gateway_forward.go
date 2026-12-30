@@ -1178,10 +1178,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if reasoningEffort != nil {
 		reasoningEffortValue = *reasoningEffort
 	}
-	firstOutputTimeout := time.Duration(0)
-	if reqStream && account.Platform == PlatformOpenAI {
-		firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffortValue)
-	}
+	firstOutputTimeout := s.openAIFirstOutputTimeoutForAttempt(account, reqStream, reasoningEffortValue)
 
 	// An alternate gateway gets exactly one HTTP attempt, including internal retries.
 	filteredRetry, filteredEnabled := ctx.Value(requestFilteredKey{}).(bool)

@@ -45,6 +45,7 @@ type smartSample struct {
 	Session string `json:"s,omitempty"`
 	Slow    bool   `json:"slow,omitempty"`
 	High    bool   `json:"high,omitempty"`
+	Failure bool   `json:"failure,omitempty"`
 }
 
 type smartWindow []smartSample
@@ -133,6 +134,22 @@ type smartSessionState struct {
 func (st *smartSessionState) observe(route string, t *smartTTFTRequest, tokens int, x smartSample) bool {
 	if x.At < st.Last && st.Route != route {
 		return false
+	}
+	// A hard upstream failure (524/timeout/5xx) is immediate, short-lived
+	// session evidence. It prevents the next "continue" request from selecting
+	// the same failed route without turning one transient failure into a
+	// cluster-wide pause.
+	if x.Failure {
+		if x.At < st.Last {
+			return false
+		}
+		st.Route = route
+		st.Window = nil
+		st.Avoid = route
+		st.Until = x.At + 5*smartMinute
+		st.Preferred, st.BoundUntil = "", 0
+		st.Last, st.Tokens, st.Bytes = x.At, tokens, t.bodyBytes
+		return true
 	}
 	if st.Until > x.At && st.Avoid == route {
 		return false
@@ -238,7 +255,7 @@ func (t *smartTTFTRequest) record(ctx context.Context, cache smartTTFTCache, rou
 		return errors.New("smart TTFT cache unavailable")
 	}
 	bin := smartBucket(tokens)
-	x.Slow = x.MS > smartLimit(bin)
+	x.Slow = x.Failure || x.MS > smartLimit(bin)
 	winKey := t.scope + "w:" + route + ":" + string(rune('0'+bin))
 	healthKey := t.scope + "h:" + route
 	sk := t.sessionKey()
@@ -273,7 +290,7 @@ func (t *smartTTFTRequest) record(ctx context.Context, cache smartTTFTCache, rou
 		return updates, nil
 	}, smartStateTTL)
 	if err == nil && (sessionHit || channelHit) {
-		slog.Info("smart_ttft_signal", "group_id", t.group, "account_id", accountID, "model", t.model, "bucket", bin, "session_avoid", sessionHit, "channel_review", channelHit, "weak", t.weak, "slow", d.slow, "users", d.users, "sessions", d.sessions, "dry_run", t.cfg.DryRun)
+		slog.Info("smart_ttft_signal", "group_id", t.group, "account_id", accountID, "model", t.model, "bucket", bin, "session_avoid", sessionHit, "channel_review", channelHit, "weak", t.weak, "slow", d.slow, "users", d.users, "sessions", d.sessions, "failure", x.Failure, "dry_run", t.cfg.DryRun)
 	}
 	return err
 }

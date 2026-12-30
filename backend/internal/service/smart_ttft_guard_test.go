@@ -314,3 +314,50 @@ func TestSmartTTFTProbeRejectsUnsupportedTargets(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "probe") || errors.Is(err, context.Canceled))
 }
+
+func TestSmartTTFTFailureEvidenceImmediatelyAvoidsRouteForSession(t *testing.T) {
+	cfg := smartTTFTConfig{Enabled: true, DryRun: false, Groups: []int64{21}, Channel: true}
+	account := smartTTFTTestAccount(1006, PlatformDeepseek, "https://api.example.test", 1)
+	cache := &smartTTFTTestCache{}
+	svc := smartTTFTTestService(cache)
+	req := newSmartTTFTTestRequest(cfg, 21, account)
+	ctx := context.WithValue(context.Background(), smartTTFTContextKey{}, req)
+	route, _ := req.route(account, req.model)
+	require.NotEmpty(t, route)
+
+	svc.ObserveSmartTTFTFailure(ctx, nil, account, req.model, &UpstreamFailoverError{StatusCode: 524})
+
+	require.Eventually(t, func() bool {
+		raw, ok := cache.values[req.sessionKey()]
+		if !ok {
+			return false
+		}
+		var st smartSessionState
+		if err := smartDecode(raw, &st); err != nil {
+			return false
+		}
+		return st.Avoid == route && st.Until > time.Now().UnixMilli()
+	}, 2*time.Second, 10*time.Millisecond, "one 524 failure must create short-lived session avoidance")
+}
+
+func TestSmartTTFTFailureStatusOnlyRecordsOperationalFailures(t *testing.T) {
+	for _, err := range []error{
+		&UpstreamFailoverError{StatusCode: 524},
+		&UpstreamFailoverError{StatusCode: 504},
+		&UpstreamFailoverError{StatusCode: 502},
+		context.DeadlineExceeded,
+	} {
+		_, ok := smartTTFTFailureStatus(err)
+		require.True(t, ok, "error %v", err)
+	}
+	for _, err := range []error{
+		nil,
+		&UpstreamFailoverError{StatusCode: 400},
+		&UpstreamFailoverError{StatusCode: 413},
+		&UpstreamFailoverError{StatusCode: 429},
+		context.Canceled,
+	} {
+		_, ok := smartTTFTFailureStatus(err)
+		require.False(t, ok, "error %v", err)
+	}
+}

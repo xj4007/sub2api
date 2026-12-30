@@ -786,7 +786,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	selectionCtx := c.Request.Context()
 	selectionCtx = h.gatewayService.WithSmartTTFT(selectionCtx, c, apiKey, sessionHash, forwardModel,
-		service.APIProtocolResponses, sessionHashBody, reqStream && !nativeV2 && !legacyCompact && !imageIntent && !videoRead)
+		service.APIProtocolResponses, sessionHashBody, !nativeV2 && !legacyCompact && !imageIntent && !videoRead)
 	var (
 		requestPayloadHashComputed bool
 		requestPayloadHashValue    string
@@ -1211,6 +1211,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			})
 		}
 		if err != nil {
+			h.gatewayService.ObserveSmartTTFTFailure(selectionCtx, c, account, forwardModel, err)
 			if result != nil && result.ClientDisconnect {
 				reqLog.Info("openai.client_disconnected",
 					zap.Int64("account_id", account.ID),
@@ -1746,7 +1747,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
 	selectionCtx = h.gatewayService.WithSmartTTFT(selectionCtx, c, apiKey, sessionHash, routingModel,
-		service.APIProtocolAnthropic, body, reqStream)
+		service.APIProtocolAnthropic, body, true)
 	for {
 		if failoverClientGone(c) {
 			return
@@ -2000,6 +2001,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			})
 		}
 		if err != nil {
+			h.gatewayService.ObserveSmartTTFTFailure(selectionCtx, c, account, currentRoutingModel, err)
 			if result != nil && result.ImageCount > 0 {
 				reqLog.Warn("openai_messages.forward_partial_error_with_image_result",
 					zap.Int64("account_id", account.ID),

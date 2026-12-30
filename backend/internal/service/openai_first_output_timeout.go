@@ -246,6 +246,41 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	return time.Duration(seconds) * time.Second
 }
 
+// openAICompatibleFirstOutputApplies identifies the non-OpenAI members of the
+// OpenAI-compatible gateway family (DeepSeek, GLM/Zhipu, Kimi, MiniMax, Grok,
+// OpenCode Go, Command Code, Cline, Ollama Cloud). Official OpenAI keeps its
+// existing independent openai_first_output_timeout_seconds setting.
+func openAICompatibleFirstOutputApplies(account *Account) bool {
+	return account != nil && account.IsOpenAICompatible() && account.Platform != PlatformOpenAI
+}
+
+func (s *OpenAIGatewayService) openAICompatibleFirstOutputTimeout() time.Duration {
+	if s == nil || s.cfg == nil || s.cfg.Gateway.OpenAICompatibleFirstOutputTimeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(s.cfg.Gateway.OpenAICompatibleFirstOutputTimeoutSeconds) * time.Second
+}
+
+// openAIFirstOutputTimeoutForAttempt returns the timeout for one upstream HTTP
+// attempt. For streaming requests it bounds the wait for the first semantic
+// output; for non-streaming compatible requests it bounds the wait for response
+// headers so a 120s proxy timeout can be replaced by an earlier failover.
+func (s *OpenAIGatewayService) openAIFirstOutputTimeoutForAttempt(account *Account, reqStream bool, reasoningEffort string) time.Duration {
+	if account == nil {
+		return 0
+	}
+	if account.Platform == PlatformOpenAI {
+		if !reqStream {
+			return 0
+		}
+		return s.openAIFirstOutputTimeout(reasoningEffort)
+	}
+	if !openAICompatibleFirstOutputApplies(account) {
+		return 0
+	}
+	return s.openAICompatibleFirstOutputTimeout()
+}
+
 // newOpenAIFirstOutputTimeoutError records the timeout as an upstream attempt
 // and returns the failover error. proxyID/proxyName are supplied by the caller
 // because the same deadline is enforced over HTTP and WebSocket transports,
@@ -278,7 +313,11 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 		Kind: "first_output_timeout", Message: "OpenAI upstream produced no semantic output before the deadline",
 		Detail: fmt.Sprintf("phase=%s elapsed_ms=%d timeout_ms=%d", phase, elapsed.Milliseconds(), timeout.Milliseconds()),
 	})
-	if s.rateLimitService != nil {
+	// Existing OpenAI accounts retain the account-level stream-timeout penalty.
+	// Non-OpenAI compatible platforms only get the per-request failover and
+	// session-scoped smart evidence; one slow/large-context request must not
+	// globally pause an account that is healthy for other sessions.
+	if s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI {
 		s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 	}
 	return &UpstreamFailoverError{

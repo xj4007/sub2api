@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -293,6 +295,81 @@ func (s *OpenAIGatewayService) ObserveSmartTTFT(ctx context.Context, c *gin.Cont
 		}
 	}()
 }
+
+// ObserveSmartTTFTFailure records a failed upstream attempt (524, timeout,
+// first-output timeout, or 5xx) as short-lived smart health evidence. The
+// request-local timeout/failover handles the current request; this evidence
+// protects the next request ("continue") when the client has already gone away.
+func (s *OpenAIGatewayService) ObserveSmartTTFTFailure(ctx context.Context, c *gin.Context, a *Account, model string, err error) {
+	if s == nil || a == nil || err == nil {
+		return
+	}
+	t := smartRequest(ctx)
+	if t == nil {
+		return
+	}
+	if _, ok := smartTTFTFailureStatus(err); !ok {
+		return
+	}
+	route, _ := t.route(a, model)
+	if route == "" {
+		return
+	}
+	if s.smartTTFT.writes.Add(1) > 16 {
+		s.smartTTFT.writes.Add(-1)
+		s.smartTTFT.warn("failure_capacity")
+		return
+	}
+	now := time.Now()
+	const failureMS = 60001 // one severe failure sample; session evidence is immediate
+	sample := smartSample{
+		ID:      t.event + ":fail:" + smartToken(route, a.ID),
+		User:    t.user,
+		Session: t.session,
+		At:      now.UnixMilli(),
+		Start:   now.Add(-time.Duration(failureMS) * time.Millisecond).UnixMilli(),
+		MS:      failureMS,
+		Failure: true,
+	}
+	if t.weak {
+		sample.Session = ""
+	}
+	tokens := 1
+	switch t.bucket {
+	case 1:
+		tokens = 50000
+	case 2:
+		tokens = 200000
+	}
+	go func() {
+		defer s.smartTTFT.writes.Add(-1)
+		tx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		if err := t.record(tx, s.smartCache(), route, a.ID, tokens, sample); err != nil {
+			s.smartTTFT.warn("failure_update")
+		}
+	}()
+}
+
+func smartTTFTFailureStatus(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var failoverErr *UpstreamFailoverError
+	if errors.As(err, &failoverErr) && failoverErr != nil {
+		switch {
+		case failoverErr.StatusCode >= http.StatusInternalServerError,
+			failoverErr.StatusCode == http.StatusRequestTimeout,
+			failoverErr.StatusCode == http.StatusGatewayTimeout:
+			return failoverErr.StatusCode, true
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout, true
+	}
+	return 0, false
+}
+
 func smartValidResult(r *OpenAIForwardResult) bool {
 	return r != nil && r.Stream && !r.OpenAIWSMode && !r.ClientDisconnect && r.FirstTokenMs != nil && *r.FirstTokenMs > 0 && int64(*r.FirstTokenMs) <= r.Duration.Milliseconds() && r.Usage.InputTokens > 0 && r.Usage.OutputTokens > 0 && r.Usage.ImageInputTokens == 0 && r.Usage.ImageOutputTokens == 0 && r.Usage.SafetyTokens == 0 && r.ImageCount == 0 && !r.ImageEndpoint && r.VideoCount == 0 && !r.DeepseekToolsBilling && r.AudioUsage == nil && len(r.TurnUsages) <= 1 && (r.UpstreamTerminalEvent == "" || r.UpstreamTerminalEvent == "response.completed" || r.UpstreamTerminalEvent == "response.done")
 }
