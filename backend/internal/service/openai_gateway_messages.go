@@ -1314,6 +1314,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payloadBytes, message, resp.Header, upstreamModel)
 				errStatus, errType := http.StatusBadGateway, "api_error"
 				var errMsg string
+				quotaExhausted := openAIStreamQuotaExhaustedPayload(payloadBytes, message)
+				if quotaExhausted {
+					errStatus, errType, errMsg = http.StatusTooManyRequests, "rate_limit_error", "Upstream rate limit exceeded, please retry later"
+				}
 				// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 				// 使按错误码配置的透传规则可命中。
 				if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
@@ -1322,6 +1326,8 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					errMsg = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 					if em != "" {
 						errMsg = em
+					} else if quotaExhausted {
+						errMsg = "Upstream rate limit exceeded, please retry later"
 					}
 					errStatus, errType = status, et
 					MarkResponseCommitted(c)
@@ -1330,7 +1336,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					errStatus, errType = http.StatusBadRequest, openAIUpstreamClientErrorFallbackType
 					MarkOpsRequestScopedError(c, errType)
 					setOpsUpstreamError(c, http.StatusBadRequest, errMsg, "")
-				} else {
+				} else if !quotaExhausted {
 					errMsg = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 				}
 				if !clientDisconnected {

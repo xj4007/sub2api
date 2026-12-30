@@ -368,6 +368,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	pendingLines := make([]string, 0, 8)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
+	var inBandErr *openAIStreamInBandError
+	pendingErrorEvent := false
 
 	writeLine := func(line string) {
 		if clientDisconnected {
@@ -401,10 +403,25 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 	}
 
-	handleLine := func(line string) {
-		refusalDetector.ObserveSSELine(line)
+	handleLine := func(line string) bool {
+		trimmedLine := strings.TrimSpace(line)
+		if isOpenAISSEErrorEventLine(trimmedLine) {
+			// Do not forward the upstream event line; its data payload is
+			// captured below and replaced with a gateway-classified error.
+			pendingErrorEvent = true
+			return false
+		}
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
+			if parsed, isErr := parseOpenAIStreamInBandError([]byte(trimmedPayload)); isErr || pendingErrorEvent {
+				if !isErr {
+					parsed = newOpenAIStreamInBandErrorFromData([]byte(trimmedPayload))
+				}
+				pendingErrorEvent = false
+				inBandErr = parsed
+				return true
+			}
+			pendingErrorEvent = false
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
@@ -418,7 +435,10 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 					firstTokenMs = &elapsed
 				}
 			}
+		} else {
+			pendingErrorEvent = false
 		}
+		refusalDetector.ObserveSSELine(line)
 		line = applyRawChatCompletionsReasoningCompatSSELine(account, upstreamModel, line)
 		line = stripEmptyChatToolCallIdentityFromSSELine(line)
 
@@ -426,12 +446,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		writeLine(line)
 		// 不逐行 flush：scanner 下次向上游读取前统一 flush（见 flushBeforeUpstreamRead）。
 		flushPending = true
+		return false
 	}
 
 	var scanErr error
 	if streamInterval <= 0 {
 		for scanner.Scan() {
-			handleLine(scanner.Text())
+			if handleLine(scanner.Text()) {
+				break
+			}
 		}
 		scanErr = scanner.Err()
 	} else {
@@ -445,7 +468,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 				break
 			}
-			handleLine(line)
+			if handleLine(line) {
+				break
+			}
 			// 已到达的行处理完、即将等待上游时统一 flush，语义同 flushBeforeUpstreamRead。
 			if len(pump.events) == 0 {
 				flushToClient()
@@ -490,6 +515,22 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			FirstTokenMs:                  firstTokenMs,
 			ImageCountUnmeasured:          true,
 		}
+	}
+
+	if inBandErr != nil {
+		logger.L().Warn("openai chat_completions raw: upstream in-band error",
+			zap.String("request_id", requestID),
+			zap.Int64("account_id", account.ID),
+			zap.String("upstream_model", upstreamModel),
+			zap.Int("semantic_status", inBandErr.SemanticStatus),
+			zap.Bool("client_output_started", clientOutputStarted),
+		)
+		if !clientOutputStarted {
+			// 响应头尚未提交：丢弃尚未下发的缓冲，透明换号重试，客户端不会见到上游原文。
+			pendingLines = pendingLines[:0]
+			return nil, s.newOpenAIRawStreamInBandFailoverError(c, resp, account, upstreamModel, inBandErr)
+		}
+		return resultWithUsage(), s.newOpenAIRawStreamInBandOutputError(c, resp, account, upstreamModel, inBandErr)
 	}
 
 	if scanErr != nil && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) &&

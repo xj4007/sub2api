@@ -261,7 +261,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result == nil {
 		return errors.New("openai usage result is nil")
 	}
-	s.observeOpenAITextRateLimitUsage(input.Account, result, input.SessionID)
+	var smartGroup *int64
+	if input.APIKey != nil {
+		smartGroup = input.APIKey.GroupID
+	}
+	if !s.smartReplacesLegacy(ctx, smartGroup) {
+		s.observeOpenAITextRateLimitUsage(input.Account, result, input.SessionID)
+	}
 	s.observeOpenAICacheGuardUsage(input)
 	apiKey := input.APIKey
 	user := input.User

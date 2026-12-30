@@ -99,6 +99,17 @@ func OpenAIUpstreamStreamReadErrorDetails(err error) (code, message string, ok b
 	return streamErr.clientCode, streamErr.clientMessage, true
 }
 
+// newOpenAIUpstreamInBandStreamError wraps an upstream error that arrived in a
+// committed HTTP 200 stream. The client code/message are fixed by the caller;
+// the cause stays internal for logs/ops only.
+func newOpenAIUpstreamInBandStreamError(err error, code, message string) error {
+	return &openAIUpstreamStreamReadError{
+		cause:         err,
+		clientCode:    code,
+		clientMessage: message,
+	}
+}
+
 func classifyOpenAIUpstreamStreamReadError(err error) (code, message string) {
 	if err != nil {
 		if errors.Is(err, ErrOpenAIUpstreamStreamTruncated) {

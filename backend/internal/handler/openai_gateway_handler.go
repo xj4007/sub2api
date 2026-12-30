@@ -785,6 +785,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	selectionCtx := c.Request.Context()
+	selectionCtx = h.gatewayService.WithSmartTTFT(selectionCtx, c, apiKey, sessionHash, forwardModel,
+		service.APIProtocolResponses, sessionHashBody, reqStream && !nativeV2 && !legacyCompact && !imageIntent && !videoRead)
 	var (
 		requestPayloadHashComputed bool
 		requestPayloadHashValue    string
@@ -1389,6 +1391,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
 		}
 
+		h.gatewayService.ObserveSmartTTFT(selectionCtx, c, account, forwardModel, result, err)
 		// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 		submitResponsesUsage(result)
 		reqLog.Debug("openai.request_completed",
@@ -1742,7 +1745,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
-
+	selectionCtx = h.gatewayService.WithSmartTTFT(selectionCtx, c, apiKey, sessionHash, routingModel,
+		service.APIProtocolAnthropic, body, reqStream)
 	for {
 		if failoverClientGone(c) {
 			return
@@ -2102,6 +2106,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, nil)
 		}
 
+		h.gatewayService.ObserveSmartTTFT(selectionCtx, c, account, currentRoutingModel, result, err)
 		submitMessagesUsage(result)
 		reqLog.Debug("openai_messages.request_completed",
 			zap.Int64("account_id", account.ID),

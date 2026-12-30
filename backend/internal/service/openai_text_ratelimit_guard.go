@@ -1049,6 +1049,9 @@ func (s *OpenAIGatewayService) observeOpenAITextRateLimitUsage(account *Account,
 	if !account.IsOpenAI() || account.IsShadow() {
 		return
 	}
+	if s.smartReplacesLegacyForAccount(account) {
+		return
+	}
 	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
 		return
 	}
@@ -1085,6 +1088,9 @@ func (s *OpenAIGatewayService) observeOpenAITextRateLimitOutcome(account *Accoun
 	if !account.IsOpenAI() || account.IsShadow() {
 		return
 	}
+	if s.smartReplacesLegacyForAccount(account) {
+		return
+	}
 	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
 		return
 	}
@@ -1114,6 +1120,9 @@ func (s *OpenAIGatewayService) observeOpenAITextRateLimit429(ctx context.Context
 		return
 	}
 	if !account.IsOpenAI() || account.IsShadow() || isOpenAIOAuthAccount(account) {
+		return
+	}
+	if s.smartReplacesLegacyForAccount(account) {
 		return
 	}
 	if !account.ShouldHandleErrorCode(http.StatusTooManyRequests) {

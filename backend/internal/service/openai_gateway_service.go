@@ -536,6 +536,9 @@ type OpenAIGatewayService struct {
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
+	// 智能首字守卫：配置缓存、异步样本/复测限流（独立于旧账号级守卫）。
+	smartTTFT smartTTFTRuntime
+
 	// OpenAI 严格优先级调度 v2：主动探测的本机节流（多实例去重另由 Redis 锁负责）。
 	openaiPriorityProbeThrottleMu sync.Mutex
 	openaiPriorityProbeThrottle   map[string]int64

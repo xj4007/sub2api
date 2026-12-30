@@ -1588,13 +1588,21 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary(""))
 	}
 
+	// 智能首字守卫只改变本次选号，不写账号状态。必须先于严格优先级分档执行；
+	// 否则被会话避让或渠道暂停的账号重新成为最高档，调度会再次选中它。
+	filtered = s.service.applySmartTTFTSelection(ctx, &req, filtered)
+
 	// 严格优先级调度：只保留当前可调度的最高 priority 档账号；最高档全部不可调度
 	//（含模型级限流/临时停调/停用/不支持模型等）时，下一档自然成为新的最高档。
 	// 粘性上限（30 分钟）到期且最高档通过主动探测时，第二返回值表示本次允许迁移，
 	// 清掉本次请求的旧粘性字段，避免评分/加权回退/sticky fallback 再选回旧账号。
 	if s.service.openAIStrictPrioritySchedulingActive(ctx, req) {
 		var stickyMigrated bool
-		filtered, stickyMigrated = s.service.filterOpenAIStrictPriorityTier(ctx, req, filtered)
+		if req.Platform == PlatformDeepseek {
+			filtered, _ = s.service.filterSmartDeepseekStrictPriorityTier(ctx, req, filtered)
+		} else {
+			filtered, stickyMigrated = s.service.filterOpenAIStrictPriorityTier(ctx, req, filtered)
+		}
 		if len(filtered) == 0 {
 			return nil, 0, 0, 0, noAvailableOpenAISelectionError(req.RequestedModel, false, filterStats.summary("priority_tier_unavailable"))
 		}

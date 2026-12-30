@@ -1297,6 +1297,111 @@ func TestBufferRawChatCompletions_RejectsOversizedResponse(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 }
 
+// 上游在 HTTP 200 流内返回 error 帧（例如 OpenCode Go 配额耗尽）时，必须在
+// 下发给客户端前按统一分类改写，不能把上游账号/配额/控制台链接原文透传。
+func TestForwardAsRawChatCompletions_InBandQuotaErrorDoesNotLeakToClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const quotaPayload = `{"error":{"code":"insufficient_quota","message":"OpenCode Go: OpenCode Go usage limit reached (5-hour, resets in 4h 18m). To keep going now, an owner or admin can turn on Use balance at https://opencode.ai/console/org_01M86TAH756WM4JXKQD897XK9J/go (it switches back to your Go allowance when the limit resets). (out of its allowance: not asked again before 14:07 UTC+0)","param":null,"type":"rate_limit_error"}}`
+	cases := []struct {
+		name       string
+		upstreamIn string
+	}{
+		{"data error frame", "data: " + quotaPayload + "\n\n"},
+		{"event error frame", "event: error\ndata: " + quotaPayload + "\n\n"},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			body := []byte(`{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_inband_quota"}},
+				Body:       io.NopCloser(strings.NewReader(tt.upstreamIn)),
+			}}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+
+			result, err := svc.forwardAsRawChatCompletions(context.Background(), c, rawChatCompletionsTestAccount(), body, "")
+			require.Nil(t, result)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+			require.True(t, failoverErr.ShouldRetryNextAccount())
+			require.False(t, c.Writer.Written(), "错误帧不得提交成功响应头")
+			require.Empty(t, rec.Body.String())
+
+			clientBody := string(failoverErr.ResponseBody)
+			require.Contains(t, clientBody, "Upstream rate limit exceeded, please retry later")
+			for _, leak := range []string{"OpenCode", "insufficient_quota", "opencode.ai", "usage limit", "resets in"} {
+				require.NotContains(t, clientBody, leak)
+			}
+
+			rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
+			require.True(t, ok)
+			events := rawEvents.([]*OpsUpstreamErrorEvent)
+			require.Len(t, events, 1)
+			require.Equal(t, "failover", events[0].Kind)
+			require.Equal(t, http.StatusTooManyRequests, events[0].UpstreamStatusCode)
+			require.Contains(t, events[0].Message, "OpenCode Go")
+		})
+	}
+}
+
+// 已向客户端写出内容后才收到上游 error 帧：无法再换号，但错误文案仍必须是
+// 固定分类，且上游原文只能进入 ops 事件。
+func TestForwardAsRawChatCompletions_InBandErrorAfterOutputStaysSanitized(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstreamBody := strings.Join([]string{
+		`data: {"id":"chatcmpl_quota","object":"chat.completion.chunk","model":"deepseek-v4-flash","choices":[{"index":0,"delta":{"content":"partial"}}]}`,
+		"",
+		`data: {"error":{"code":"insufficient_quota","message":"OpenCode Go: OpenCode Go usage limit reached (5-hour, resets in 4h 18m). https://opencode.ai/console/org_example","param":null,"type":"rate_limit_error"}}`,
+		"",
+	}, "\n")
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_inband_after_output"}},
+		Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+	}}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+
+	result, err := svc.forwardAsRawChatCompletions(context.Background(), c, rawChatCompletionsTestAccount(), body, "")
+	require.NotNil(t, result)
+	require.Error(t, err)
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr), "已写出语义字节后不得再 failover")
+
+	code, message, ok := OpenAIUpstreamStreamReadErrorDetails(err)
+	require.True(t, ok)
+	require.Equal(t, "upstream_rate_limited", code)
+	require.Equal(t, "Upstream rate limit exceeded, please retry later", message)
+
+	downstream := rec.Body.String()
+	require.Contains(t, downstream, `"content":"partial"`)
+	for _, leak := range []string{"OpenCode", "insufficient_quota", "opencode.ai", "usage limit", "resets in"} {
+		require.NotContains(t, downstream, leak)
+	}
+
+	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, ok)
+	events := rawEvents.([]*OpsUpstreamErrorEvent)
+	require.Len(t, events, 1)
+	require.Equal(t, openAIStreamFailedAfterOutputKind, events[0].Kind)
+	require.Equal(t, http.StatusTooManyRequests, events[0].UpstreamStatusCode)
+	require.Contains(t, events[0].Message, "OpenCode Go")
+}
+
 func rawChatCompletionsTestConfig() *config.Config {
 	return &config.Config{
 		Security: config.SecurityConfig{

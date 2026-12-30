@@ -100,3 +100,27 @@ func TestSanitizeOpenAIFailedEventWithoutTypeFieldStripsSafetyReviewDetails(t *t
 	require.False(t, gjson.GetBytes(out, "error.misalignment").Exists())
 	require.NotContains(t, string(out), "another user's private")
 }
+
+func TestSanitizeOpenAIResponseFailedEventRewritesQuotaExhaustedMessage(t *testing.T) {
+	failed := []byte(`{"type":"response.failed","response":{"id":"resp_1","status":"failed","error":{"type":"rate_limit_error","code":"insufficient_quota","message":"OpenCode Go: OpenCode Go usage limit reached (5-hour, resets in 4h 18m). https://opencode.ai/console/org_example"}}}`)
+	out, changed := sanitizeOpenAIResponseFailedEventForClient(failed, "response.failed", false)
+	require.True(t, changed)
+	require.Equal(t, "rate_limit_error", gjson.GetBytes(out, "response.error.type").String())
+	require.Equal(t, "upstream_rate_limited", gjson.GetBytes(out, "response.error.code").String())
+	require.Equal(t, "Upstream rate limit exceeded, please retry later", gjson.GetBytes(out, "response.error.message").String())
+	require.NotContains(t, string(out), "OpenCode")
+	require.NotContains(t, string(out), "opencode.ai")
+
+	errEvent := []byte(`{"type":"error","error":{"type":"GoUsageLimitError","code":"usage_limit_reached","message":"5-hour usage limit reached. Resets in 4hr 59min."}}`)
+	out, changed = sanitizeOpenAIResponseFailedEventForClient(errEvent, "error", false)
+	require.True(t, changed)
+	require.Equal(t, "upstream_rate_limited", gjson.GetBytes(out, "error.code").String())
+	require.Equal(t, "Upstream rate limit exceeded, please retry later", gjson.GetBytes(out, "error.message").String())
+	require.NotContains(t, string(out), "Resets in")
+
+	// 普通限流错误保持原样，客户端仍可读取上游给出的重试时间。
+	throttle := []byte(`{"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"try again in 30s"}}`)
+	out, changed = sanitizeOpenAIResponseFailedEventForClient(throttle, "error", false)
+	require.False(t, changed)
+	require.Equal(t, "try again in 30s", gjson.GetBytes(out, "error.message").String())
+}

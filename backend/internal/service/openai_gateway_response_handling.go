@@ -2336,6 +2336,11 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
 		updated = rewritten
 	}
+	// 配额耗尽类错误可能携带上游账号、控制台链接和重置时间；经事件下发给
+	// 客户端前统一改写为固定限流文案。普通限流/容量降载仍保留原有语义。
+	if rewritten, changed := sanitizeOpenAIQuotaFailedEventForClient(updated); changed {
+		updated = rewritten
+	}
 	next, ok := stripOpenAISafetyReviewDetailsForClientEvent(updated, eventType)
 	if !ok {
 		return payload, false

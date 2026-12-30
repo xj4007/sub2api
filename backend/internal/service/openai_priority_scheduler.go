@@ -261,7 +261,7 @@ func openAIPriorityModelToken(model string) string {
 
 // openAIStrictPrioritySchedulingActive 判断本次请求是否启用严格优先级。
 func (s *OpenAIGatewayService) openAIStrictPrioritySchedulingActive(ctx context.Context, req OpenAIAccountScheduleRequest) bool {
-	if s == nil || req.Platform != PlatformOpenAI {
+	if s == nil || (req.Platform != PlatformOpenAI && req.Platform != PlatformDeepseek) {
 		return false
 	}
 	if ctx == nil {
@@ -269,6 +269,10 @@ func (s *OpenAIGatewayService) openAIStrictPrioritySchedulingActive(ctx context.
 	}
 	if openAICompositePoolActive(ctx) {
 		return false
+	}
+	if req.Platform == PlatformDeepseek {
+		cfg, ok := s.smartForGroup(ctx, req.GroupID)
+		return ok && cfg.StrictDS && !cfg.DryRun
 	}
 	return s.openAIPrioritySchedulerConfig(ctx).Enabled
 }
@@ -348,7 +352,7 @@ func (s *OpenAIGatewayService) filterOpenAIStrictPriorityTier(ctx context.Contex
 // recordOpenAIPrioritySchedulerStats 记录只读分层统计（不改变调度结果）。
 // 失败/超时静默忽略；统计键按 group + model + 服务器本地自然日聚合。
 func (s *OpenAIGatewayService) recordOpenAIPrioritySchedulerStats(ctx context.Context, req OpenAIAccountScheduleRequest, decision OpenAIAccountScheduleDecision) {
-	if s == nil || decision.SelectedAccountID <= 0 {
+	if s == nil || req.Platform != PlatformOpenAI || decision.SelectedAccountID <= 0 {
 		return
 	}
 	if ctx == nil {
