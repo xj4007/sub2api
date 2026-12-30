@@ -729,6 +729,7 @@ node --check /tmp/mi-check.js
   - `run_scheduled_extra_tests` 每次运行都先跑这些 held 账号的「只复检糖果题」job，答 21 释放；并把这些账号从每小时常规抽测候选中排除；
   - 主任务检测到固定分组糖果题 held 时，即使未到每小时扩展测试时间，也会启动扩展测试子进程，且用 `--only-candy-recheck` 保证只复检糖果题、不额外跑常规抽测；
   - `main` 上报新增 `fixed_candy_recheck_pairs` 便于巡检汇报；`--no-extra-tests` 下不会因 held 启动。
+  - `build_public_snapshot` 构建固定分组时同时查指纹与糖果题两个 held 来源，更新固定型号的 `held`，页面 #5 卡片会显示「⏸ 已暂停调度」；释放后自动消失。
 - #26 的 `CANDY_GUARD_ENABLED` 保持 `False`，不受影响。
 
 ### 27.3 验证
@@ -736,6 +737,7 @@ node --check /tmp/mi-check.js
 - 脚本离线用例 `/tmp/test_fixed_candy.py`：明确答错/无答案/unknown/复检/pass 的语义；常规抽测 + held 复检同时存在；`--only-candy-recheck` 只跑 held；固定分组与 #26 结果互不影响，全部通过。
 - Go 单测新增 `TestModelIntegrityCandyGuardScopeMakesOpenAIModelUnschedulable`：OpenAI 账号的 `gpt-6.3-astra` 被 candy scope 挡住、`gpt-6.2-sol` 不受影响；`go test ./internal/service -run ModelIntegrityCandyGuard` 通过。
 - 生产接口实测（临时）：账号 1154 / gpt-6.3-astra `report_candy fail` → `hold_applied`，`query_openai_candy_guard_held()` 可见；随后 `pass` → `released`，已清除，无残留。
+- 快照页面标记：mock `query_openai_fixed_hold_models` 为 `{gpt-6.3-astra}` 时快照中该型号 `held=true`，释放后恢复 false。
 - 现有 `test_check_group10.py`、`test_check_12h.py` 均通过。
 
 ### 27.4 部署
