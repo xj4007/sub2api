@@ -783,3 +783,31 @@ node --check /tmp/mi-check.js
 
 - 本次只改本地脚本、测试与文档，后端/页面未改，不需要重建镜像；脚本已即时生效，下一次 10 分钟轮询自动推送新快照。
 - 备注：GLM 账号 1153 的 fpd 在 21:0x–21:3x 连续多次 360 秒超时，属上游/工具侧超时，不是别名逻辑问题；后续成功轮次会按新规则展示。
+
+## 29. 修复 gpt-6.2-sol 一直显示「证据不足」（2026-12-31 22:3x–23:1x）
+
+### 29.1 现象与根因
+
+- 公开页 OpenAI 固定分组 `gpt-6.2-sol` 从 12-31 15:41 起连续 40+ 轮显示「证据不足」（unknown/inconclusive），`gpt-6.3-astra` 正常。
+- 根因：账号 1155（`1-anzhiyu-0.06-6165-sos `）在 12-31 14:41 被判定降智（top `gpt-5.6-luna`）后由 `openai_degrade_guard` 停调；15:41:44 该账号被软删除（`accounts.deleted_at` 非空），但 `model_rate_limits["openai_degrade_guard:gpt-6.2-sol"]` 的 hold 仍保留。
+- `check.py` 的 `query_held_degrade_guard` 没有过滤软删除账号，每 10 分钟仍把 1155 作为 recheck 候选；指纹探测直接得到 `HTTP 401: API key is disabled`，`classify` 判 `inconclusive`（0 个有效样本），guard 记 `noop_inconclusive`，于是公开页最新一次检测一直是「证据不足」。
+- 同时该账号的 401 让「已 held 复检」每轮占一个候选，但不再影响其他账号；`gpt-6.2-sol` 的定时抽检因 `covered_models` 已被 1155 覆盖而被跳过（即使窗口内 1047/1130/1154/1158 有真实请求）。
+
+### 29.2 修复（仅 `/opt/sub2api-degrade-check/check.py`）
+
+- `query_held_degrade_guard` 增加 `AND a.deleted_at IS NULL`（degrade guard hold 查询跳过软删除账号）。
+- `query_candy_guard_held` 同样增加 `AND a.deleted_at IS NULL`。
+- `query_active_pairs` 的公共条件增加 `a.deleted_at IS NULL`（原先只有 `only_schedulable` 分支有），避免任何模式探测软删除账号。
+- 不改数据库里的旧 hold；也不重建镜像。
+
+### 29.3 验证
+
+- 修复后 `query_held_degrade_guard(["gpt-6.2-sol"])` 为空（1155 被过滤）；`query_active_pairs(24h)` 不含 1155；1155 的数据库 hold 仍在但不再被检测。
+- 离线用例 `/tmp/test_deleted_accounts.py`（3 条 SQL 均包含 `a.deleted_at IS NULL`、only_schedulable 不重复）通过；原有 5 个离线测试全部通过。
+- 23:07 手动定向 `--force-idle-scan --account-id 1154 --models gpt-6.2-sol`：账号 1154 指纹 `expected`/`gpt-6.2-sol`/3 样本，guard `noop`；公开快照 `gpt-6.2-sol` 变为 `pass/expected/特征一致`、`held=false`。
+- 23:10 自动轮询不再出现 1155 的 recheck；`gpt-6.3-astra` 正常（1158 `expected`）。
+- 说明：公开页 12 小时时间线里 15:41–23:00 的灰色「证据不足」点保留（当时确实因 401 无有效样本），之后新点恢复绿色。
+
+### 29.4 部署
+
+- 只改本地脚本与文档，后端/页面未改，不需要重建镜像；脚本已即时生效。
