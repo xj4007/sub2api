@@ -403,3 +403,53 @@ func TestHandleCompatErrorResponse_OperationalQuotaUnder400UsesFixedGatewayMessa
 	require.False(t, IsOpsRequestScopedError(c))
 	require.Contains(t, c.GetString(OpsUpstreamErrorMessageKey), "积分余额不足")
 }
+
+// 账号余额/积分不足虽然以 HTTP 400 回来，但属于账号级可切换故障：受管网关
+// 应把失败账号排除后尝试其他兼容账号，只有换号耗尽才以统一 502 返回。
+func TestOpenAICompatibleOperational400IsEligibleForAccountFailover(t *testing.T) {
+	body := []byte(openAIMinimaxInsufficientQuota400Body)
+	msg := openAIMinimaxInsufficientQuotaMessage
+	svcWithRepo := &OpenAIGatewayService{accountRepo: &modelNotFoundManagedAccountRepo{}}
+
+	require.True(t, svcWithRepo.shouldFailoverOpenAIUpstreamResponse(
+		&Account{Platform: PlatformMiniMax, Type: AccountTypeAPIKey}, http.StatusBadRequest, msg, body,
+	))
+	require.True(t, svcWithRepo.shouldFailoverOpenAIUpstreamResponse(
+		&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, http.StatusBadRequest, msg, body,
+	))
+	require.False(t, svcWithRepo.shouldFailoverOpenAIUpstreamResponse(
+		&Account{Platform: PlatformAnthropic, Type: AccountTypeAPIKey}, http.StatusBadRequest, msg, body,
+	))
+	// A bare forwarder has no account selector to consume the failover signal.
+	require.False(t, (&OpenAIGatewayService{}).shouldFailoverOpenAIUpstreamResponse(
+		&Account{Platform: PlatformMiniMax, Type: AccountTypeAPIKey}, http.StatusBadRequest, msg, body,
+	))
+	// Genuine validation failures stay on the selected account.
+	require.False(t, svcWithRepo.shouldFailoverOpenAIUpstreamResponse(
+		&Account{Platform: PlatformMiniMax, Type: AccountTypeAPIKey}, http.StatusBadRequest,
+		"temperature must be between 0 and 2",
+		[]byte(`{"error":{"type":"invalid_request_error","code":"invalid_parameter","message":"temperature must be between 0 and 2"}}`),
+	))
+}
+
+func TestFailoverOpenAIUpstreamHTTPError_OperationalQuotaUnder400IsNextAccountEligible(t *testing.T) {
+	c, _ := newOpenAIUpstreamErrorTestContext(t)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &modelNotFoundManagedAccountRepo{}}
+	account := &Account{ID: 1116, Name: "minimax-test", Platform: PlatformMiniMax, Type: AccountTypeAPIKey}
+	body := []byte(openAIMinimaxInsufficientQuota400Body)
+	resp := newOpenAIUpstreamErrorResponse(http.StatusBadRequest, openAIMinimaxInsufficientQuota400Body)
+
+	failoverErr := svc.failoverOpenAIUpstreamHTTPError(
+		context.Background(), c, account, resp, body, openAIMinimaxInsufficientQuotaMessage, "minimax-m4",
+	)
+
+	require.NotNil(t, failoverErr)
+	require.Equal(t, http.StatusBadRequest, failoverErr.StatusCode)
+	require.True(t, failoverErr.ShouldRetryNextAccount())
+	require.False(t, IsResponseCommitted(c), "quota failover must happen before any client response is written")
+	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
+	require.True(t, ok)
+	events := rawEvents.([]*OpsUpstreamErrorEvent)
+	require.NotEmpty(t, events)
+	require.Contains(t, events[0].Message, "积分余额不足", "Ops keeps upstream details internally")
+}
