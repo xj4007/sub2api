@@ -811,3 +811,29 @@ node --check /tmp/mi-check.js
 ### 29.4 部署
 
 - 只改本地脚本与文档，后端/页面未改，不需要重建镜像；脚本已即时生效。
+
+## 30. OpenAI 巡检范围收窄为 4 个模型（2027-01-01 12:0x）
+
+### 30.1 需求
+
+用户要求定时脚本的 OpenAI 渠道只检测 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.1-sol` 这 4 个模型。
+
+### 30.2 实现
+
+- `check.py` `DEFAULT_MODELS` 移除 `gpt-5.6-sol`，只剩 4 个模型；`--models` 默认值随之为这 4 个。
+- `MODEL_ACCEPTED` 仍保留 `gpt-5.6-sol`，仅供手动 `--models gpt-5.6-sol` 排查历史数据，不影响默认巡检。
+- `KNOWN_DEGRADED_MODELS` 不变（`gpt-6-luna` / `gpt-5.6-luna`），因为其他 4 个模型仍可能被路由到 luna 系列。
+- `PUBLIC_MODELS` 不变（公开页仍展示 `gpt-6.3-astra` / `gpt-6.2-sol`）。
+- 定时任务提示词同步：显式写死 4 个型号，并要求汇报 `target_models`、禁止自行加回 `gpt-5.6-sol`。
+- 注意：`gpt-5.6-sol` 不再参与实时扫描、60 分钟定时抽检与 held 复检；若该型号此前有 held 记录，其 scope 不再被自动复检清理（当前数据库中无该型号的 held 记录）。
+
+### 30.3 验证
+
+- `check.py --help` / `parse_args` 默认 `--models` 输出 `gpt-6.3-astra,gpt-6.2-sol,gpt-6.2-astra,gpt-6.1-sol`。
+- 12:10 自动轮次 `summary-20270101-121012.json` 的 `target_models` 已只剩 4 个，检测结果正常（1130 gpt-6.3-astra expected、1154 gpt-6.2-sol expected）。
+- 新增 `/tmp/test_model_scope.py`；原有 6 个离线测试全部通过。
+- 已更新 DSH 定时任务 `schedule-98644f90-1591-4afd-aed3-70a13830dce4` 的提示词；旧任务 `schedule-6c87285a-...` 保持 paused。
+
+### 30.4 部署
+
+- 只改本地脚本、定时任务提示词与文档，后端/页面/镜像均无改动。
