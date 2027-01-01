@@ -152,7 +152,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 			}
 			MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
-		statusCode, errType, clientMsg := OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg)
+		statusCode, errType, clientMsg := OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg, respBody)
 		if !safeguardHit && isOpenAIContextWindowError(upstreamMsg, respBody) && upstreamMsg != "" {
 			clientMsg = upstreamMsg
 			if resp.StatusCode == http.StatusRequestEntityTooLarge {

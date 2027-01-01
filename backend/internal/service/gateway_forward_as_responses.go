@@ -240,7 +240,7 @@ func (s *GatewayService) ForwardAsResponses(
 			return nil, fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 		}
 
-		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
+		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg, respBody)
 		if isOpenAIContextWindowError(upstreamMsg, respBody) && upstreamMsg != "" {
 			if resp.StatusCode == http.StatusRequestEntityTooLarge {
 				statusCode = http.StatusBadRequest
@@ -961,6 +961,6 @@ func mapUpstreamStatusCode(code int) int {
 // a migrated upstream base URL - is an account/upstream-level condition and is
 // collapsed by the shared client error policy instead of exposing upstream
 // details.
-func mapCompatClientError(statusCode int, upstreamMessage string) (int, string) {
-	return OpenAICompatClientError(statusCode, upstreamMessage)
+func mapCompatClientError(statusCode int, upstreamMessage string, body []byte) (int, string) {
+	return OpenAICompatClientError(statusCode, upstreamMessage, body)
 }

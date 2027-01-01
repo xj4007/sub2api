@@ -209,6 +209,100 @@ func isOpenAIStreamGenericServerCodeOrType(lower string) bool {
 	}
 }
 
+// hasOpenAIOperationalMessageMarker reports whether free-form upstream error text
+// describes an account/provider-side condition (billing, quota, credit, auth,
+// account state) rather than a caller-fixable request diagnostic. Providers may
+// put such conditions under HTTP 400, often with a numeric provider code; the
+// English keyword checks alone used to miss Chinese/localized messages and let
+// them leak as request-scoped 400 diagnostics.
+func hasOpenAIOperationalMessageMarker(lower string) bool {
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"insufficient_quota",
+		"insufficient quota",
+		"quota_exceeded",
+		"quota exceeded",
+		"quota_exhausted",
+		"quota exhausted",
+		"billing",
+		"balance",
+		"credit",
+		"payment",
+		"funds",
+		"top up",
+		"recharge",
+		"积分",
+		"余额",
+		"充值",
+		"额度",
+		"配额",
+		"欠费",
+		"unauthorized",
+		"authentication",
+		"invalid_api_key",
+		"invalid api key",
+		"token_expired",
+		"token expired",
+		"token_revoked",
+		"token revoked",
+		"access denied",
+		"forbidden",
+		"permission_error",
+		"permission_denied",
+		"permission denied",
+		"权限不足",
+		"未授权",
+		"认证失败",
+		"account_suspended",
+		"account_disabled",
+		"account_deactivated",
+		"deactivated_workspace",
+		"账号已停用",
+		"账户已停用",
+		"账号已被停用",
+		"账户已被停用",
+		"账号已禁用",
+		"账户已禁用",
+		"账号被禁用",
+		"账户被禁用",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOpenAIRequestScopedOperationalError reports whether an upstream error that
+// arrived with a request-scoped HTTP status (400/404/422) is in fact an
+// upstream/account-side failure. Such errors must use the shared gateway
+// catalog instead of retaining the upstream message, even though the upstream
+// chose HTTP 400 (some OpenAI-compatible providers report exhausted balance or
+// quota as 400). Genuine request diagnostics and context-window errors stay
+// request-scoped.
+func isOpenAIRequestScopedOperationalError(body []byte, message string) bool {
+	if isOpenAIContextWindowError(message, body) {
+		return false
+	}
+	lowerMessage := strings.ToLower(strings.TrimSpace(message))
+	if hasOpenAIOperationalMessageMarker(lowerMessage) {
+		return true
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType, code, _ := extractOpenAISSETerminalErrorFields(nil, body)
+	if hasOpenAIOperationalMessageMarker(strings.ToLower(strings.TrimSpace(errType))) ||
+		hasOpenAIOperationalMessageMarker(strings.ToLower(strings.TrimSpace(code))) {
+		return true
+	}
+	return isOpenAIUpstreamAccessStateError(message, body) ||
+		openAIStreamCredentialAuthFailure(body) ||
+		isOpenAIUpstreamCapacityShedEvent(body)
+}
+
 func hasOpenAIStreamProviderOrAuthErrorMarker(combinedLower string) bool {
 	if combinedLower == "" {
 		return false

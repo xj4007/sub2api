@@ -56,12 +56,17 @@ func OpenAIStandardUpstreamClientError(statusCode int) (int, string, string) {
 }
 
 // OpenAIClientErrorForUpstream 统一非结构性 HTTP 上游错误的客户端状态码/文案。
-// 400/404/422 保留调用方请求诊断，413 固定文案，其余走运营类错误表。
-func OpenAIClientErrorForUpstream(statusCode int, upstreamMsg string) (int, string, string) {
+// 400/404/422 保留真正的调用方请求诊断；即使上游使用 HTTP 400，只要响应体或文案
+// 表明是账号/余额/额度/认证类运营问题，也使用统一运营文案，413 固定文案，其余走
+// 运营类错误表。上游详情只进入 Ops/日志，不进入客户端文案。
+func OpenAIClientErrorForUpstream(statusCode int, upstreamMsg string, body []byte) (int, string, string) {
 	if statusCode == http.StatusRequestEntityTooLarge {
 		return http.StatusRequestEntityTooLarge, "invalid_request_error", OpenAIRequestBodyTooLargeClientMessage
 	}
 	if !isOpenAIRequestScopedClientStatus(statusCode) {
+		return OpenAIStandardUpstreamClientError(statusCode)
+	}
+	if isOpenAIRequestScopedOperationalError(body, upstreamMsg) {
 		return OpenAIStandardUpstreamClientError(statusCode)
 	}
 
@@ -99,9 +104,10 @@ func OpenAICompatClientErrorType(statusCode int) string {
 }
 
 // OpenAICompatClientError 是兼容入口（Chat Completions / Responses）共用的
-// 最终客户端错误映射。保留 400/404/422 的诊断，413 使用固定文案并保持状态，
-// 其他状态统一为运营类固定错误，避免暴露上游地址、账号或迁移提示。
-func OpenAICompatClientError(statusCode int, upstreamMessage string) (int, string) {
-	status, _, message := OpenAIClientErrorForUpstream(statusCode, upstreamMessage)
+// 最终客户端错误映射。保留真正的 400/404/422 请求诊断；运营类语义（即便状态是
+// 400）改用统一固定文案；413 保持状态并使用固定文案，避免暴露上游地址/账号/
+// 余额或迁移提示。
+func OpenAICompatClientError(statusCode int, upstreamMessage string, body []byte) (int, string) {
+	status, _, message := OpenAIClientErrorForUpstream(statusCode, upstreamMessage, body)
 	return status, message
 }

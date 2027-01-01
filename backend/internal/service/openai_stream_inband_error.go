@@ -150,6 +150,18 @@ func openAIStreamQuotaOrRateLimitError(code, errType, message string) bool {
 			"rate limit",
 			"too many requests",
 			"gousagelimiterror",
+			"billing",
+			"balance",
+			"credit",
+			"funds",
+			"payment",
+			"recharge",
+			"积分",
+			"余额",
+			"充值",
+			"额度",
+			"配额",
+			"欠费",
 		} {
 			if strings.Contains(lower, needle) {
 				return true
@@ -179,6 +191,18 @@ func openAIStreamQuotaExhaustedError(code, errType, message string) bool {
 			"quota_exhausted",
 			"quota exhausted",
 			"gousagelimiterror",
+			"billing",
+			"balance",
+			"credit",
+			"funds",
+			"payment",
+			"recharge",
+			"积分",
+			"余额",
+			"充值",
+			"额度",
+			"配额",
+			"欠费",
 		} {
 			if strings.Contains(lower, needle) {
 				return true

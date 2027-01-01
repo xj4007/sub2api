@@ -357,3 +357,49 @@ func TestWriteOpenAIUpstreamClientError_PayloadShape(t *testing.T) {
 		})
 	}
 }
+
+// 上游把账号余额不足放在 HTTP 400（MiniMax/商汤小浣熊 1000007）时，不能被
+// 当成“请求级诊断”直接回写上游文案。两条最终错误路径都必须给出统一运营文案，
+// 上游原文只保留在 Ops/日志上下文中。
+func TestHandleErrorResponse_OperationalQuotaUnder400UsesFixedGatewayMessage(t *testing.T) {
+	c, rec := newOpenAIUpstreamErrorTestContext(t)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	account := &Account{ID: 1116, Platform: PlatformMiniMax, Type: AccountTypeAPIKey, Name: "minimax-test"}
+
+	_, err := svc.handleErrorResponse(
+		context.Background(),
+		newOpenAIUpstreamErrorResponse(http.StatusBadRequest, openAIMinimaxInsufficientQuota400Body),
+		c, account, nil, "minimax-m4",
+	)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	body := rec.Body.String()
+	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
+	require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
+	for _, leak := range []string{"商汤小浣熊", "积分", "余额", "充值", "1000007", "insufficient_quota"} {
+		require.NotContains(t, body, leak)
+	}
+	require.False(t, IsOpsRequestScopedError(c), "account-side quota error is not a client request error")
+	require.Contains(t, c.GetString(OpsUpstreamErrorMessageKey), "积分余额不足", "upstream text stays in Ops context")
+}
+
+func TestHandleCompatErrorResponse_OperationalQuotaUnder400UsesFixedGatewayMessage(t *testing.T) {
+	c, rec := newOpenAIUpstreamErrorTestContext(t)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	account := &Account{ID: 1116, Platform: PlatformMiniMax, Type: AccountTypeAPIKey, Name: "minimax-test"}
+
+	_, err := svc.handleCompatErrorResponse(
+		newOpenAIUpstreamErrorResponse(http.StatusBadRequest, openAIMinimaxInsufficientQuota400Body),
+		c, account, writeChatCompletionsError, "minimax-m4",
+	)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	body := rec.Body.String()
+	require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
+	require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
+	for _, leak := range []string{"商汤小浣熊", "积分", "余额", "充值", "1000007", "insufficient_quota"} {
+		require.NotContains(t, body, leak)
+	}
+	require.False(t, IsOpsRequestScopedError(c))
+	require.Contains(t, c.GetString(OpsUpstreamErrorMessageKey), "积分余额不足")
+}

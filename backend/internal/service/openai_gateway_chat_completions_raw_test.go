@@ -1708,3 +1708,38 @@ func TestForwardAsRawChatCompletions_StreamIdleTimeoutResetsOnData(t *testing.T)
 	require.Contains(t, w.Body.String(), "data: [DONE]")
 	require.GreaterOrEqual(t, w.flushes, 4, "each event must be flushed before waiting for the next upstream read")
 }
+
+// Raw Chat Completions 的 HTTP 400（MiniMax 账号余额/积分不足）也走统一错误
+// 政策：客户端只看到固定 502 文案，会话的 Ops 上下文仍保留上游原文用于排查。
+func TestForwardAsRawChatCompletions_HTTP400QuotaDoesNotLeakToClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"minimax-m4","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{"Content-Type": []string{"application/json"}, "x-request-id": []string{"rid_minimax_quota"}},
+		Body:       io.NopCloser(strings.NewReader(openAIMinimaxInsufficientQuota400Body)),
+	}}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	account := rawChatCompletionsTestAccount()
+	account.Platform = PlatformMiniMax
+	account.Name = "minimax-186.244.211.15-106.227.28.36江西"
+
+	result, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, body, "")
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	downstream := rec.Body.String()
+	require.Equal(t, "upstream_error", gjson.Get(downstream, "error.type").String())
+	require.Equal(t, "Upstream request failed", gjson.Get(downstream, "error.message").String())
+	for _, leak := range []string{"商汤小浣熊", "积分", "余额", "充值", "1000007", "insufficient_quota"} {
+		require.NotContains(t, downstream, leak)
+	}
+	require.False(t, IsOpsRequestScopedError(c), "账号余额不足不得标记成客户端请求错误")
+	require.Contains(t, c.GetString(OpsUpstreamErrorMessageKey), "积分余额不足", "上游详情仍需写入内部 Ops")
+}

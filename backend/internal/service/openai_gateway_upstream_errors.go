@@ -777,7 +777,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// 兄弟路径早已这么做：handleCompatErrorResponse（ChatCompletions / Anthropic）
 	// 回真实状态码 + invalid_request_error + 真实 message；/v1/images 还额外透传
 	// code/param。原生 Responses 是唯一漏掉的一条。
-	if isOpenAIDeterministicClientError(resp.StatusCode) {
+	if isOpenAIDeterministicClientError(resp.StatusCode) && !isOpenAIRequestScopedOperationalError(body, upstreamMsg) {
 		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		// xAI reports an oversized prompt as a flat invalid-argument body that the
 		// shared extractor cannot read; keep the explicit reason as the OpenAI code
@@ -1031,7 +1031,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		errType = "invalid_request_error"
 		MarkOpsRequestScopedError(c, errType)
 	case !safeguardHit && isOpenAIContextWindowError(upstreamMsg, body) && upstreamMsg != "":
-		clientStatus, errType, clientMsg = OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg)
+		clientStatus, errType, clientMsg = OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg, body)
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
 			clientStatus = http.StatusBadRequest
 			errType = "invalid_request_error"
@@ -1041,8 +1041,8 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 			MarkOpsRequestScopedError(c, errType)
 		}
 	case isOpenAIRequestScopedClientStatus(resp.StatusCode):
-		clientStatus, errType, clientMsg = OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg)
-		if resp.StatusCode == http.StatusBadRequest {
+		clientStatus, errType, clientMsg = OpenAIClientErrorForUpstream(resp.StatusCode, upstreamMsg, body)
+		if resp.StatusCode == http.StatusBadRequest && clientStatus == http.StatusBadRequest {
 			MarkOpsRequestScopedError(c, errType)
 		}
 	default:
